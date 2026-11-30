@@ -1,7 +1,7 @@
 """Pipeline: one comparison run, expressed as a stream of events.
 
 This holds the logic that used to live inline in cli.py's main(): stand up
-both versions, run the workflows, observe HTTP and Postgres, compare, run the
+both versions, run the workflows, observe HTTP and the database, compare, run the
 advisory AI layer, persist. It is a generator so a caller can react to
 progress as it happens — the CLI turns each event back into the log line it
 always printed, and the web layer can stream the same events to a browser.
@@ -56,6 +56,8 @@ from ai.workflow_gen import (
 from engine.comparator import compare
 from engine.manifest import Manifest
 from engine.observers.http import HttpObserver
+from engine.observers.datastore import DatastoreObserver
+from engine.observers.mysql import MySQLObserver
 from engine.observers.postgres import PostgresObserver
 from engine.observers.proxy import OutboundCallDiff, ProxyObserver
 from engine.orchestrator import Orchestrator, OrchestratorError, RunHandles
@@ -92,6 +94,15 @@ class RunEvent(BaseModel):
 
 def _event(stage: str, message: str, data: dict[str, Any] | None = None) -> RunEvent:
     return RunEvent(stage=stage, message=message, timestamp=time.time(), data=data)
+
+
+def _datastore_observer(db_type: str) -> type[DatastoreObserver]:
+    """The observer class that reads manifest.database.type's datastore."""
+    if db_type == "postgres":
+        return PostgresObserver
+    if db_type == "mysql":
+        return MySQLObserver
+    raise ValueError(f"no datastore observer for database type {db_type!r}")
 
 
 def run_pipeline(
@@ -184,21 +195,23 @@ def run_pipeline(
         if manifest.database and not observe_db:
             yield emit(
                 "postgres_observation_skipped",
-                "Skipping Postgres observation: a dsn is missing for one or both versions",
+                f"Skipping {manifest.database.type} observation: a dsn is missing for one or both versions",
                 {"reason": "a dsn is missing for one or both versions"},
             )
 
         base_pg_before = target_pg_before = None
+        observer_class: type[DatastoreObserver] | None = None
         if observe_db:
             assert manifest.database is not None
+            observer_class = _datastore_observer(manifest.database.type)
             tables = manifest.database.observe_tables
             yield emit(
                 "observing_postgres",
                 f"Snapshotting {len(tables)} table(s) before the workflows run",
                 {"phase": "before", "tables": list(tables)},
             )
-            base_pg_before = PostgresObserver(handles.base_postgres_dsn).snapshot(tables)
-            target_pg_before = PostgresObserver(handles.target_postgres_dsn).snapshot(tables)
+            base_pg_before = observer_class(handles.base_postgres_dsn).snapshot(tables)
+            target_pg_before = observer_class(handles.target_postgres_dsn).snapshot(tables)
 
         # Run workflows. One shared client across all of them, the same way
         # run_workflows would if it were handed the whole list at once; the
@@ -240,22 +253,23 @@ def run_pipeline(
         base_obs, target_obs = http_observer.observe(workflow_results)
         http_diffs = HttpObserver.diff(base_obs, target_obs)
 
-        # Observe Postgres
+        # Observe the database
         pg_diff = None
         if observe_db:
             assert manifest.database is not None
             assert base_pg_before is not None and target_pg_before is not None
+            assert observer_class is not None
             tables = manifest.database.observe_tables
             yield emit(
                 "observing_postgres",
                 f"Snapshotting {len(tables)} table(s) after the workflows ran",
                 {"phase": "after", "tables": list(tables)},
             )
-            base_pg_after = PostgresObserver(handles.base_postgres_dsn).snapshot(tables)
-            target_pg_after = PostgresObserver(handles.target_postgres_dsn).snapshot(tables)
-            base_delta = PostgresObserver.diff(base_pg_before, base_pg_after)
-            target_delta = PostgresObserver.diff(target_pg_before, target_pg_after)
-            pg_diff = PostgresObserver.compare_deltas(base_delta, target_delta, config=manifest.normalize)
+            base_pg_after = observer_class(handles.base_postgres_dsn).snapshot(tables)
+            target_pg_after = observer_class(handles.target_postgres_dsn).snapshot(tables)
+            base_delta = observer_class.diff(base_pg_before, base_pg_after)
+            target_delta = observer_class.diff(target_pg_before, target_pg_after)
+            pg_diff = observer_class.compare_deltas(base_delta, target_delta, config=manifest.normalize)
 
         # Observe outbound calls. One proxy pair per manifest outbound service,
         # paired positionally; compare() takes a single diff, so the per-service

@@ -237,6 +237,26 @@ def test_postgres_is_observed_before_and_after_the_workflows(patched: _Patched) 
     assert patched.compare.call_args.kwargs["postgres_diff"] is observer_class.compare_deltas.return_value
 
 
+def test_a_mysql_manifest_is_observed_by_the_mysql_observer(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    mysql_class = MagicMock()
+    postgres_class = MagicMock()
+    data = _manifest_dict(with_database=True)
+    data["database"]["type"] = "mysql"
+
+    with (
+        patch.object(pipeline_module, "MySQLObserver", mysql_class),
+        patch.object(pipeline_module, "PostgresObserver", postgres_class),
+    ):
+        list(run_pipeline(parse_manifest(data)))
+
+    assert mysql_class.return_value.snapshot.call_count == 4
+    mysql_class.assert_any_call(BASE_DSN)
+    mysql_class.assert_any_call(TARGET_DSN)
+    postgres_class.assert_not_called()
+    assert patched.compare.call_args.kwargs["postgres_diff"] is mysql_class.compare_deltas.return_value
+
+
 def test_postgres_observation_is_skipped_without_dsns(patched: _Patched) -> None:
     events = list(run_pipeline(_manifest(with_database=True)))
 

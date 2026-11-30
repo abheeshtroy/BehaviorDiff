@@ -610,3 +610,149 @@ class TestCleanup:
         orch.cleanup()
 
         container.remove.assert_called_once_with(force=True)
+
+
+# -- database type dispatch ------------------------------------------------------
+
+
+def _mysql_manifest() -> Manifest:
+    data = _manifest_dict(with_database=True)
+    data["database"]["type"] = "mysql"
+    return parse_manifest(data)
+
+
+def _mock_pymysql(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, MagicMock]:
+    cursor = MagicMock()
+    cursor.__enter__.return_value = cursor
+    cursor.__exit__.return_value = False
+    cursor.nextset.return_value = None
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+    conn.__exit__.return_value = False
+    conn.cursor.return_value = cursor
+    connect = MagicMock(return_value=conn)
+    monkeypatch.setattr(orch_module.pymysql, "connect", connect)
+    return connect, cursor
+
+
+def _start_mysql_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> tuple[MagicMock, MagicMock, MagicMock, RunHandles]:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "seed.sql").write_text("CREATE TABLE orders (id INT PRIMARY KEY);\nINSERT INTO orders VALUES (1);")
+    client = _make_client(
+        [
+            _make_container("my-base", 3306, 33306),
+            _make_container("my-target", 3306, 33307),
+            _make_container("base", 8000, 18000),
+            _make_container("target", 8000, 18001),
+        ]
+    )
+    monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
+    psycopg_connect = MagicMock(side_effect=AssertionError("postgres must not be touched for a mysql run"))
+    monkeypatch.setattr(orch_module.psycopg, "connect", psycopg_connect)
+    connect, cursor = _mock_pymysql(monkeypatch)
+    monkeypatch.setattr(orch_module.httpx, "get", MagicMock(return_value=MagicMock(status_code=200)))
+    _quiet_waits(monkeypatch)
+    monkeypatch.setattr(orch_module, "_MYSQL_READY_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(orch_module, "_MYSQL_READY_INTERVAL_S", 0.0)
+
+    handles = Orchestrator(_mysql_manifest(), docker_client=client).start()
+    return client, connect, cursor, handles
+
+
+class TestDatabaseTypeDispatch:
+    def test_mysql_manifest_starts_mysql_containers(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        client, _connect, _cursor, _handles = _start_mysql_run(monkeypatch, tmp_path)
+
+        db_calls = client.containers.run.call_args_list[:2]
+        for call, label in zip(db_calls, ("base", "target"), strict=True):
+            assert call.args[0] == "mysql:8.4"
+            assert call.kwargs["name"].endswith(f"-mysql-{label}")
+            env = call.kwargs["environment"]
+            assert env["MYSQL_DATABASE"] and env["MYSQL_USER"] and env["MYSQL_PASSWORD"] and env["MYSQL_ROOT_PASSWORD"]
+            assert call.kwargs["ports"] == {"3306/tcp": ("127.0.0.1",)}
+
+    def test_mysql_run_hands_back_mysql_dsns_on_loopback(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        _client, _connect, _cursor, handles = _start_mysql_run(monkeypatch, tmp_path)
+
+        assert handles.base_postgres_dsn == "mysql://behaviordiff:behaviordiff@127.0.0.1:33306/behaviordiff"
+        assert handles.target_postgres_dsn == "mysql://behaviordiff:behaviordiff@127.0.0.1:33307/behaviordiff"
+
+    def test_mysql_seed_runs_as_one_multi_statement_query_and_drains_every_result(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        _client, connect, cursor, _handles = _start_mysql_run(monkeypatch, tmp_path)
+
+        seed_calls = [c for c in connect.call_args_list if "client_flag" in c.kwargs]
+        assert len(seed_calls) == 2  # once per version
+        for call in seed_calls:
+            assert call.kwargs["client_flag"] & orch_module.pymysql.constants.CLIENT.MULTI_STATEMENTS
+            assert call.kwargs["autocommit"] is True
+        seed_sql = (tmp_path / "seed.sql").read_text()
+        assert [c.args[0] for c in cursor.execute.call_args_list].count(seed_sql) == 2
+        assert cursor.nextset.called
+
+    def test_mysql_apps_get_mysql_env_pointing_at_their_own_database(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        client, _connect, _cursor, _handles = _start_mysql_run(monkeypatch, tmp_path)
+
+        base_env = client.containers.run.call_args_list[2].kwargs["environment"]
+        target_env = client.containers.run.call_args_list[3].kwargs["environment"]
+        assert base_env["DATABASE_URL"] == "mysql://behaviordiff:behaviordiff@my-base:3306/behaviordiff"
+        assert target_env["MYSQL_HOST"] == "my-target"
+        assert base_env["MYSQL_PORT"] == "3306"
+        assert "PGHOST" not in base_env
+
+    def test_mysql_seed_error_in_a_later_statement_fails_loudly(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "seed.sql").write_text("SELECT 1; INSERT INTO missing VALUES (1);")
+        client = _make_client([_make_container("my-base", 3306, 33306), _make_container("my-target", 3306, 33307)])
+        monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
+        _connect, cursor = _mock_pymysql(monkeypatch)
+        cursor.nextset.side_effect = orch_module.pymysql.err.ProgrammingError(1146, "Table 'missing' doesn't exist")
+        _quiet_waits(monkeypatch)
+
+        with pytest.raises(OrchestratorError, match="failed to run seed SQL .* for base: .*missing"):
+            Orchestrator(_mysql_manifest(), docker_client=client).start()
+
+    def test_mysql_never_ready_raises(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "seed.sql").write_text("SELECT 1;")
+        client = _make_client([_make_container("my-base", 3306, 33306), _make_container("my-target", 3306, 33307)])
+        monkeypatch.setattr(
+            orch_module.pymysql,
+            "connect",
+            MagicMock(side_effect=orch_module.pymysql.err.OperationalError(2003, "connection refused")),
+        )
+        _quiet_waits(monkeypatch)
+        monkeypatch.setattr(orch_module, "_MYSQL_READY_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(orch_module, "_MYSQL_READY_INTERVAL_S", 0.0)
+
+        with pytest.raises(OrchestratorError, match="base mysql did not become ready"):
+            Orchestrator(_mysql_manifest(), docker_client=client).start()
+
+    def test_postgres_ports_are_bound_to_loopback(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "seed.sql").write_text("select 1;")
+        client = _make_client(
+            [
+                _make_container("pg-base", 5432, 55432),
+                _make_container("pg-target", 5432, 55433),
+                _make_container("base", 8000, 18000),
+                _make_container("target", 8000, 18001),
+            ]
+        )
+        monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
+        _mock_psycopg_ok(monkeypatch)
+        monkeypatch.setattr(orch_module.httpx, "get", MagicMock(return_value=MagicMock(status_code=200)))
+        _quiet_waits(monkeypatch)
+
+        handles = Orchestrator(_manifest(with_database=True), docker_client=client).start()
+
+        for call in client.containers.run.call_args_list[:2]:
+            assert call.args[0] == "postgres:16-alpine"
+            assert call.kwargs["ports"] == {"5432/tcp": ("127.0.0.1",)}
+        assert handles.base_postgres_dsn is not None and handles.base_postgres_dsn.startswith("postgresql://")
+        assert "@127.0.0.1:55432/" in handles.base_postgres_dsn

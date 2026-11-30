@@ -220,10 +220,16 @@ class TestWrongTypes:
 class TestSemanticValidation:
     def test_unknown_database_type_raises(self) -> None:
         data = _valid_manifest_dict()
-        data["database"]["type"] = "mysql"
+        data["database"]["type"] = "sqlite"
 
         with pytest.raises(ManifestError, match="type"):
             parse_manifest(data)
+
+    def test_mysql_database_type_is_accepted(self) -> None:
+        data = _valid_manifest_dict()
+        data["database"]["type"] = "mysql"
+
+        assert parse_manifest(data).database.type == "mysql"
 
     def test_invalid_http_method_raises(self) -> None:
         data = _valid_manifest_dict()

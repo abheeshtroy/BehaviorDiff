@@ -1,8 +1,8 @@
 """Orchestrator: manages the Docker lifecycle for a comparison run.
 
 Given a parsed Manifest, this stands up an isolated environment: a Docker
-network, one Postgres instance per version seeded identically from the
-manifest, and two app containers built from the base_ref and target_ref
+network, one database instance per version (Postgres or MySQL, per the
+manifest's database.type) seeded identically from the manifest, and two app containers built from the base_ref and target_ref
 checkouts. It waits for both apps to report healthy and hands back the
 connection details the runner needs. Every resource it creates is tracked
 so cleanup() can tear it all back down, even if setup fails partway
@@ -29,6 +29,8 @@ from pathlib import Path
 import docker
 import httpx
 import psycopg
+import pymysql
+import pymysql.constants.CLIENT
 import structlog
 from docker import DockerClient
 from docker.errors import APIError, BuildError, DockerException, ImageNotFound, NotFound
@@ -47,14 +49,31 @@ _POSTGRES_PASSWORD = "behaviordiff"
 _POSTGRES_DB = "behaviordiff"
 _POSTGRES_PORT = 5432
 
+_MYSQL_IMAGE = "mysql:8.4"
+_MYSQL_USER = "behaviordiff"
+_MYSQL_PASSWORD = "behaviordiff"
+_MYSQL_ROOT_PASSWORD = "behaviordiff-root"
+_MYSQL_DB = "behaviordiff"
+_MYSQL_PORT = 3306
+
 _POSTGRES_READY_TIMEOUT_S = 30.0
 _POSTGRES_READY_INTERVAL_S = 0.5
+# MySQL initializes its data directory on first boot (behind a temporary,
+# network-less server) before it accepts TCP connections, which takes far
+# longer than Postgres does.
+_MYSQL_READY_TIMEOUT_S = 120.0
+_MYSQL_READY_INTERVAL_S = 1.0
 _HEALTHCHECK_TIMEOUT_S = 60.0
 _HEALTHCHECK_INTERVAL_S = 0.5
 
 # Containers reach the proxies running on the engine's host through Docker's
 # special DNS name for the host machine.
 _DOCKER_HOST_GATEWAY = "host.docker.internal"
+
+# Published database ports are bound to loopback only: the engine is the only
+# thing on the host that needs to reach them, and the seeded credentials are
+# fixed and public.
+_LOOPBACK = "127.0.0.1"
 
 
 class OrchestratorError(Exception):
@@ -78,6 +97,9 @@ class RunHandles:
 
     base_url: str
     target_url: str
+    # Host-side DSNs for each version's database — postgresql:// or mysql://,
+    # whichever manifest.database.type names. (The field names predate MySQL
+    # support and are kept for existing callers.)
     base_postgres_dsn: str | None
     target_postgres_dsn: str | None
     # One proxy per manifest outbound service, per version, in manifest order:
@@ -96,10 +118,10 @@ class Orchestrator:
         self.run_id = uuid.uuid4().hex[:8]
 
         self._network: Network | None = None
-        self._base_postgres_container: Container | None = None
-        self._base_postgres_host_port: int | None = None
-        self._target_postgres_container: Container | None = None
-        self._target_postgres_host_port: int | None = None
+        self._base_db_container: Container | None = None
+        self._base_db_host_port: int | None = None
+        self._target_db_container: Container | None = None
+        self._target_db_host_port: int | None = None
         self._containers: list[Container] = []
         self._images: list[str] = []
         self._workdirs: list[Path] = []
@@ -107,7 +129,7 @@ class Orchestrator:
         self._target_proxy_observers: list[ProxyObserver] = []
 
     def start(self) -> RunHandles:
-        """Build both versions, start them alongside Postgres, and wait for health.
+        """Build both versions, start them alongside their databases, and wait for health.
 
         Raises OrchestratorError with a clear message on any failure. On
         failure, whatever resources were already created are cleaned up
@@ -116,26 +138,20 @@ class Orchestrator:
         try:
             self._create_network()
 
-            base_postgres_dsn: str | None = None
-            target_postgres_dsn: str | None = None
+            base_db_dsn: str | None = None
+            target_db_dsn: str | None = None
 
             if self.manifest.database is not None:
                 # Start both before waiting on either, so the two boots overlap.
-                (
-                    self._base_postgres_container,
-                    self._base_postgres_host_port,
-                ) = self._start_postgres("base")
-                (
-                    self._target_postgres_container,
-                    self._target_postgres_host_port,
-                ) = self._start_postgres("target")
+                self._base_db_container, self._base_db_host_port = self._start_database("base")
+                self._target_db_container, self._target_db_host_port = self._start_database("target")
 
                 for label in ("base", "target"):
-                    self._wait_for_postgres(label)
-                    self._seed_postgres(label)
+                    self._wait_for_database(label)
+                    self._seed_database(label)
 
-                base_postgres_dsn = self._postgres_dsn(host="localhost", port=self._base_postgres_host_port)
-                target_postgres_dsn = self._postgres_dsn(host="localhost", port=self._target_postgres_host_port)
+                base_db_dsn = self._database_dsn(host=_LOOPBACK, port=self._base_db_host_port)
+                target_db_dsn = self._database_dsn(host=_LOOPBACK, port=self._target_db_host_port)
 
             # Before the apps, so their environment can name the proxy ports.
             self._start_proxies()
@@ -153,8 +169,8 @@ class Orchestrator:
             return RunHandles(
                 base_url=base_url,
                 target_url=target_url,
-                base_postgres_dsn=base_postgres_dsn,
-                target_postgres_dsn=target_postgres_dsn,
+                base_postgres_dsn=base_db_dsn,
+                target_postgres_dsn=target_db_dsn,
                 base_proxy_observers=list(self._base_proxy_observers),
                 target_proxy_observers=list(self._target_proxy_observers),
             )
@@ -177,10 +193,10 @@ class Orchestrator:
         for container in reversed(self._containers):
             self._safe_remove_container(container)
         self._containers.clear()
-        self._base_postgres_container = None
-        self._base_postgres_host_port = None
-        self._target_postgres_container = None
-        self._target_postgres_host_port = None
+        self._base_db_container = None
+        self._base_db_host_port = None
+        self._target_db_container = None
+        self._target_db_host_port = None
 
         for tag in reversed(self._images):
             self._safe_remove_image(tag)
@@ -204,68 +220,107 @@ class Orchestrator:
         except (APIError, DockerException) as exc:
             raise OrchestratorError(f"failed to create docker network {name!r}: {exc}") from exc
 
-    # -- postgres ------------------------------------------------------------
+    # -- database ------------------------------------------------------------
+    #
+    # One database container per version, of whichever type the manifest
+    # names. Everything type-specific — image, credentials, readiness probe,
+    # seeding, DSN shape, and the env vars the app reads — dispatches on
+    # manifest.database.type here; nothing else in the orchestrator knows.
 
-    def _start_postgres(self, label: str) -> tuple[Container, int]:
-        """Start the Postgres instance dedicated to one version.
+    @property
+    def _db_type(self) -> str:
+        assert self.manifest.database is not None
+        return self.manifest.database.type
+
+    def _start_database(self, label: str) -> tuple[Container, int]:
+        """Start the database instance dedicated to one version.
 
         Returns the container and its published host port; the caller owns
         storing them under the right label.
         """
         assert self._network is not None
-        name = f"behaviordiff-{self.run_id}-postgres-{label}"
-        log.info("starting postgres", label=label, name=name)
+        db_type = self._db_type
+        if db_type == "postgres":
+            image, container_port = _POSTGRES_IMAGE, _POSTGRES_PORT
+            environment = {
+                "POSTGRES_USER": _POSTGRES_USER,
+                "POSTGRES_PASSWORD": _POSTGRES_PASSWORD,
+                "POSTGRES_DB": _POSTGRES_DB,
+            }
+        elif db_type == "mysql":
+            image, container_port = _MYSQL_IMAGE, _MYSQL_PORT
+            environment = {
+                "MYSQL_ROOT_PASSWORD": _MYSQL_ROOT_PASSWORD,
+                "MYSQL_USER": _MYSQL_USER,
+                "MYSQL_PASSWORD": _MYSQL_PASSWORD,
+                "MYSQL_DATABASE": _MYSQL_DB,
+            }
+        else:
+            raise OrchestratorError(f"unsupported database type {db_type!r}")
+
+        name = f"behaviordiff-{self.run_id}-{db_type}-{label}"
+        log.info("starting database", type=db_type, label=label, name=name)
         try:
             container = self.client.containers.run(
-                _POSTGRES_IMAGE,
+                image,
                 name=name,
                 detach=True,
                 network=self._network.name,
-                environment={
-                    "POSTGRES_USER": _POSTGRES_USER,
-                    "POSTGRES_PASSWORD": _POSTGRES_PASSWORD,
-                    "POSTGRES_DB": _POSTGRES_DB,
-                },
-                ports={f"{_POSTGRES_PORT}/tcp": None},
+                environment=environment,
+                # Loopback only, on an OS-assigned port.
+                ports={f"{container_port}/tcp": (_LOOPBACK,)},
                 labels=self._labels(),
             )
         except (APIError, ImageNotFound, DockerException) as exc:
-            raise OrchestratorError(f"failed to start {label} postgres container: {exc}") from exc
+            raise OrchestratorError(f"failed to start {label} {db_type} container: {exc}") from exc
 
         # Track for cleanup before anything else can fail.
         self._containers.append(container)
-        return container, self._published_port(container, _POSTGRES_PORT)
+        return container, self._published_port(container, container_port)
 
-    def _postgres_handles(self, label: str) -> tuple[Container | None, int | None]:
+    def _database_handles(self, label: str) -> tuple[Container | None, int | None]:
         """Look up the container and host port belonging to one version."""
         if label == "base":
-            return self._base_postgres_container, self._base_postgres_host_port
+            return self._base_db_container, self._base_db_host_port
         if label == "target":
-            return self._target_postgres_container, self._target_postgres_host_port
+            return self._target_db_container, self._target_db_host_port
         raise OrchestratorError(f"unknown version label {label!r}: expected 'base' or 'target'")
 
-    def _wait_for_postgres(self, label: str) -> None:
-        container, host_port = self._postgres_handles(label)
+    def _wait_for_database(self, label: str) -> None:
+        container, host_port = self._database_handles(label)
         assert host_port is not None
-        dsn = self._postgres_dsn(host="localhost", port=host_port)
-        deadline = time.monotonic() + _POSTGRES_READY_TIMEOUT_S
+        db_type = self._db_type
+        if db_type == "mysql":
+            timeout_s, interval_s = _MYSQL_READY_TIMEOUT_S, _MYSQL_READY_INTERVAL_S
+        else:
+            timeout_s, interval_s = _POSTGRES_READY_TIMEOUT_S, _POSTGRES_READY_INTERVAL_S
+        deadline = time.monotonic() + timeout_s
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             try:
-                with psycopg.connect(dsn, connect_timeout=2) as conn:
-                    conn.execute("SELECT 1")
+                self._probe_database(host_port)
                 return
-            except psycopg.OperationalError as exc:
+            except (psycopg.OperationalError, pymysql.err.OperationalError) as exc:
                 last_error = exc
-                time.sleep(_POSTGRES_READY_INTERVAL_S)
+                time.sleep(interval_s)
 
         logs = self._tail_logs(container)
         raise OrchestratorError(
-            f"{label} postgres did not become ready within {_POSTGRES_READY_TIMEOUT_S}s "
+            f"{label} {db_type} did not become ready within {timeout_s}s "
             f"(last error: {last_error}).\ncontainer logs:\n{logs}"
         )
 
-    def _seed_postgres(self, label: str) -> None:
+    def _probe_database(self, host_port: int) -> None:
+        """One readiness attempt: connect as the app user and run a trivial query."""
+        if self._db_type == "mysql":
+            conn = pymysql.connect(**self._mysql_connect_kwargs(host_port), connect_timeout=2)
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT 1")
+            return
+        with psycopg.connect(self._database_dsn(host=_LOOPBACK, port=host_port), connect_timeout=2) as conn:
+            conn.execute("SELECT 1")
+
+    def _seed_database(self, label: str) -> None:
         assert self.manifest.database is not None
         # Resolved against the app directory, not the cwd: the seed sits with the
         # app it seeds, and where the engine was invoked from says nothing about
@@ -278,17 +333,56 @@ class Orchestrator:
                 f"(database.seed {self.manifest.database.seed!r} resolved against {self.manifest.app_dir})"
             )
 
-        _container, host_port = self._postgres_handles(label)
+        _container, host_port = self._database_handles(label)
+        assert host_port is not None
         sql = seed_path.read_text()
-        dsn = self._postgres_dsn(host="localhost", port=host_port)
-        log.info("seeding postgres", label=label, seed=str(seed_path))
+        log.info("seeding database", type=self._db_type, label=label, seed=str(seed_path))
+        if self._db_type == "mysql":
+            self._seed_mysql(label, seed_path, sql, host_port)
+            return
+        dsn = self._database_dsn(host=_LOOPBACK, port=host_port)
         try:
             with psycopg.connect(dsn, autocommit=True) as conn:
                 conn.execute(sql)
         except psycopg.Error as exc:
             raise OrchestratorError(f"failed to run seed SQL {seed_path} for {label}: {exc}") from exc
 
-    def _postgres_dsn(self, host: str, port: int | None) -> str:
+    def _seed_mysql(self, label: str, seed_path: Path, sql: str, host_port: int) -> None:
+        """Run a whole seed file against MySQL in one round trip.
+
+        MySQL rejects more than one statement per query unless the connection
+        opts in to CLIENT.MULTI_STATEMENTS. With it, the server runs the file
+        statement by statement and reports each statement's result in turn;
+        draining every result set is what surfaces an error in any statement
+        after the first, instead of silently stopping there. Client-side
+        commands such as DELIMITER are not SQL and are not supported.
+        """
+        try:
+            conn = pymysql.connect(
+                **self._mysql_connect_kwargs(host_port),
+                client_flag=pymysql.constants.CLIENT.MULTI_STATEMENTS,
+                autocommit=True,
+            )
+            with conn, conn.cursor() as cur:
+                cur.execute(sql)
+                while cur.nextset():
+                    pass
+        except pymysql.MySQLError as exc:
+            raise OrchestratorError(f"failed to run seed SQL {seed_path} for {label}: {exc}") from exc
+
+    def _mysql_connect_kwargs(self, host_port: int) -> dict[str, object]:
+        return {
+            "host": _LOOPBACK,
+            "port": host_port,
+            "user": _MYSQL_USER,
+            "password": _MYSQL_PASSWORD,
+            "database": _MYSQL_DB,
+        }
+
+    def _database_dsn(self, host: str, port: int | None) -> str:
+        if self._db_type == "mysql":
+            p = port if port is not None else _MYSQL_PORT
+            return f"mysql://{_MYSQL_USER}:{_MYSQL_PASSWORD}@{host}:{p}/{_MYSQL_DB}"
         p = port if port is not None else _POSTGRES_PORT
         return f"postgresql://{_POSTGRES_USER}:{_POSTGRES_PASSWORD}@{host}:{p}/{_POSTGRES_DB}"
 
@@ -390,20 +484,34 @@ class Orchestrator:
         return container, host_port
 
     def _app_environment(self, label: str) -> dict[str, str]:
-        """Point one version's app at the Postgres and proxies reserved for it."""
-        return {**self._postgres_environment(label), **self._outbound_environment(label)}
+        """Point one version's app at the database and proxies reserved for it."""
+        return {**self._database_environment(label), **self._outbound_environment(label)}
 
-    def _postgres_environment(self, label: str) -> dict[str, str]:
+    def _database_environment(self, label: str) -> dict[str, str]:
+        """The env vars an app conventionally reads to find its database.
+
+        DATABASE_URL for both types, plus each driver family's own variables
+        (libpq's PG* for Postgres; MYSQL_* for MySQL), so an app can use
+        whichever its framework already reads.
+        """
         if self.manifest.database is None:
             return {}
-        container, _host_port = self._postgres_handles(label)
+        container, _host_port = self._database_handles(label)
         if container is None:
             return {}
-        # Apps reach postgres over the run's docker network, by container name.
+        # Apps reach their database over the run's docker network, by container name.
         host = container.name
-        dsn = self._postgres_dsn(host=host, port=_POSTGRES_PORT)
+        if self._db_type == "mysql":
+            return {
+                "DATABASE_URL": self._database_dsn(host=host, port=_MYSQL_PORT),
+                "MYSQL_HOST": host,
+                "MYSQL_PORT": str(_MYSQL_PORT),
+                "MYSQL_USER": _MYSQL_USER,
+                "MYSQL_PASSWORD": _MYSQL_PASSWORD,
+                "MYSQL_DATABASE": _MYSQL_DB,
+            }
         return {
-            "DATABASE_URL": dsn,
+            "DATABASE_URL": self._database_dsn(host=host, port=_POSTGRES_PORT),
             "PGHOST": host,
             "PGPORT": str(_POSTGRES_PORT),
             "PGUSER": _POSTGRES_USER,

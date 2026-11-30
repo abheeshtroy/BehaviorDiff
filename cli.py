@@ -88,12 +88,14 @@ def main() -> int:
     )
     parser.add_argument(
         "--base-pg-dsn",
-        help="Postgres connection string for the base version "
+        help="Database connection string for the base version, postgresql:// or mysql:// "
+             "per the manifest's database.type "
              "(required with --base-url for DB observation).",
     )
     parser.add_argument(
         "--target-pg-dsn",
-        help="Postgres connection string for the target version "
+        help="Database connection string for the target version, postgresql:// or mysql:// "
+             "per the manifest's database.type "
              "(required with --target-url for DB observation).",
     )
     parser.add_argument(

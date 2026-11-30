@@ -58,7 +58,7 @@ class AppConfig(StrictModel):
 
 
 class DatabaseConfig(StrictModel):
-    type: Literal["postgres"]
+    type: Literal["postgres", "mysql"]
     seed: str
     observe_tables: list[str] = Field(min_length=1)
 
