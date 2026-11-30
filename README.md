@@ -337,9 +337,18 @@ The repo ships with three seeded scenarios against a FastAPI shop API, each with
 
 The app records every payment authorization in `payment_calls`, which
 scenario 1 observes — that's how "it charged the customer before rejecting the
-address" becomes visible to a database observer. Outbound HTTP interception is
-not wired into the run path yet (see Roadmap), so the payment provider is
-stubbed in-process when `PAYMENT_URL` is unset, which is how the engine runs it.
+address" becomes visible to a database observer.
+
+Outbound HTTP is observed too: for each service in a manifest's `outbound`
+block, the orchestrator starts one recording proxy per version, points that
+version's app at it through the service's `env_var` (default
+`OUTBOUND_<SERVICE_NAME>_URL`), and serves the manifest's `mock_responses`. The
+pipeline then diffs the recorded calls between base and target. The demo app
+reads its provider from `PAYMENT_URL` and approves in-process when that is unset.
+The outbound benchmark cases (`bench12`–`bench14`) set `env_var: PAYMENT_URL`, so
+their payment calls go through the proxy and are diffed. The three scenario
+manifests leave `PAYMENT_URL` unset, so they use the in-process stub and rely on
+`payment_calls`.
 
 ## Web dashboard
 
