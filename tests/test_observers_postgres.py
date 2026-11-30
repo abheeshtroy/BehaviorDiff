@@ -410,3 +410,22 @@ def test_snapshot_wraps_psycopg_errors(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(PostgresObserverError, match="failed to snapshot"):
         observer.snapshot(["orders"])
+
+
+def test_primary_key_discovery_is_scoped_to_the_current_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    pk_cursor = _mock_cursor([("id",)])
+    rows_cursor = _mock_cursor([])
+
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+    conn.__exit__.return_value = False
+    conn.cursor.side_effect = [pk_cursor, rows_cursor]
+
+    monkeypatch.setattr(pg_module.psycopg, "connect", MagicMock(return_value=conn))
+
+    PostgresObserver(dsn="postgresql://fake").snapshot(["orders"])
+
+    query, params = pk_cursor.execute.call_args.args
+    assert "tc.table_schema = current_schema()" in query
+    assert "tc.table_name = kcu.table_name" in query
+    assert params == ("orders",)

@@ -74,13 +74,18 @@ class PostgresObserver(DatastoreObserver):
         return Snapshot(tables=table_rows, primary_keys=primary_keys)
 
     def _primary_key_columns(self, conn: psycopg.Connection, table: str) -> list[str]:
+        # Scoped to current_schema(), the schema an unqualified `SELECT * FROM
+        # table` resolves against first: a same-named table in another schema
+        # must not lend its key to the one whose rows are fetched.
         query = """
             SELECT kcu.column_name
             FROM information_schema.table_constraints tc
             JOIN information_schema.key_column_usage kcu
               ON tc.constraint_name = kcu.constraint_name
              AND tc.table_schema = kcu.table_schema
+             AND tc.table_name = kcu.table_name
             WHERE tc.constraint_type = 'PRIMARY KEY'
+              AND tc.table_schema = current_schema()
               AND tc.table_name = %s
             ORDER BY kcu.ordinal_position
         """
