@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from engine.manifest import NormalizeConfig
 from engine.normalizer import Normalizer, is_ignored_field
 from engine.observers.http import HttpDiff
-from engine.observers.postgres import PostgresDiff, RowChange
+from engine.observers.datastore import DBDiff, RowChange
 from engine.observers.proxy import OutboundCall, OutboundCallDiff
 
 log = structlog.get_logger(__name__)
@@ -133,7 +133,7 @@ def _compare_postgres_modified(table: str, row_change: RowChange, config: Normal
     )
 
 
-def _compare_postgres(diff: PostgresDiff, config: NormalizeConfig) -> tuple[list[Finding], int]:
+def _compare_postgres(diff: DBDiff, config: NormalizeConfig) -> tuple[list[Finding], int]:
     findings: list[Finding] = []
     suppressed = 0
 
@@ -198,7 +198,7 @@ def _outbound_finding(call: OutboundCall, only_in: Literal["base", "target"]) ->
 def compare(
     *,
     http_diffs: list[HttpDiff],
-    postgres_diff: PostgresDiff | None,
+    postgres_diff: DBDiff | None,
     outbound_diff: OutboundCallDiff | None,
     normalize_config: NormalizeConfig,
     total_workflows: int,
