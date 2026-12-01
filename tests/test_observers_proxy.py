@@ -171,3 +171,15 @@ def test_decode_body_parses_json() -> None:
 
 def test_decode_body_falls_back_to_text_for_non_json() -> None:
     assert _decode_body(b"not json") == "not json"
+
+
+def test_reset_forgets_recorded_calls() -> None:
+    from engine.manifest import OutboundService
+    from engine.observers.proxy import ProxyObserver
+
+    observer = ProxyObserver(OutboundService(name="payments", base_url="https://pay.example.com", mock_responses={}))
+    observer.record("POST", "/v1/authorize", {}, {"amount": 1})
+
+    observer.reset()
+
+    assert observer.calls == []

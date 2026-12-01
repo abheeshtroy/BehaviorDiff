@@ -34,8 +34,13 @@ TARGET_DSN = "postgresql://u:p@localhost:5434/db"
 # -- fixtures and builders --------------------------------------------------
 
 
-def _manifest_dict(*, with_database: bool = False, workflows: int = 1) -> dict[str, Any]:
+def _manifest_dict(
+    *, with_database: bool = False, workflows: int = 1, calibration_runs: int = 1
+) -> dict[str, Any]:
+    # calibration_runs defaults to 1 here, one run per version, so a test that
+    # isn't about calibration sees the single-run stage stream.
     data: dict[str, Any] = {
+        "normalize": {"calibration_runs": calibration_runs},
         "app": {
             "name": "shop-api",
             "start": "uvicorn app.main:app --host 0.0.0.0 --port 8000",
@@ -684,3 +689,122 @@ def test_one_http_client_is_shared_across_workflows(patched: _Patched) -> None:
 
     clients = {id(call.kwargs["client"]) for call in patched.run_workflows.call_args_list}
     assert len(clients) == 1
+
+
+# -- calibration -------------------------------------------------------------
+
+
+def _varying_runs(bodies: list[Any]) -> MagicMock:
+    """A runner whose Nth call answers both versions with bodies[N]."""
+    calls = iter(bodies)
+
+    def run(workflows, handles, client=None):  # noqa: ANN001, ANN202 - mirrors run_workflows
+        body = next(calls)
+        response = ResponseCapture(status_code=200, headers={}, body=body, latency_ms=1.0)
+        return [
+            WorkflowResult(
+                name=workflow.name,
+                steps=[StepResult(method="GET", path="/health", base_response=response, target_response=response)],
+            )
+            for workflow in workflows
+        ]
+
+    return MagicMock(side_effect=run)
+
+
+def test_calibration_runs_one_is_today_s_single_run(patched: _Patched) -> None:
+    events = list(run_pipeline(_manifest(calibration_runs=1)))
+
+    assert not [s for s in _stages(events) if s.startswith("calibrat")]
+    patched.orchestrator.reset.assert_not_called()
+    assert patched.run_workflows.call_count == 1
+    assert patched.compare.call_args.kwargs["instability"] is None
+
+
+def test_calibration_runs_the_workflows_n_times_per_version(patched: _Patched) -> None:
+    patched.orchestrator.reset.return_value = _handles()
+
+    events = list(run_pipeline(_manifest(calibration_runs=3)))
+
+    assert _stages(events) == [
+        "environments_starting",
+        "environments_ready",
+        "calibrating",
+        "calibrating",
+        "workflow_started",
+        "workflow_completed",
+        "workflows_complete",
+        "observing_http",
+        "calibration_complete",
+        "comparing",
+        "persisting",
+        "done",
+    ]
+    assert [e.data["run"] for e in events if e.stage == "calibrating"] == [1, 2]
+    # Two calibration runs plus the comparison run, each from a reset state.
+    assert patched.run_workflows.call_count == 3
+    assert patched.orchestrator.reset.call_count == 2
+    complete = _only(events, "calibration_complete")
+    assert complete.data["runs"] == 3
+    assert complete.data["unstable_fields"] == 0
+
+
+def test_fields_that_vary_across_runs_reach_the_comparator_as_measured_noise(patched: _Patched) -> None:
+    patched.orchestrator.reset.return_value = _handles()
+    patched.run_workflows.side_effect = _varying_runs(
+        [{"ok": True, "nonce": 1}, {"ok": True, "nonce": 2}, {"ok": True, "nonce": 3}]
+    ).side_effect
+
+    events = list(run_pipeline(_manifest(calibration_runs=3)))
+
+    instability = patched.compare.call_args.kwargs["instability"]
+    assert instability.runs == 3
+    assert instability.http_paths("workflow-0", 0) == {"body.nonce"}
+    assert _only(events, "calibration_complete").data["http"] == {"workflow-0": {"0": ["body.nonce"]}}
+
+
+def test_the_comparison_run_uses_the_handles_from_the_last_reset(patched: _Patched) -> None:
+    reset_handles = RunHandles(
+        base_url="http://base.reset", target_url="http://target.reset",
+        base_database_dsn=None, target_database_dsn=None,
+    )
+    patched.orchestrator.reset.return_value = reset_handles
+
+    list(run_pipeline(_manifest(calibration_runs=2)))
+
+    assert patched.run_workflows.call_args.args[1] is reset_handles
+
+
+def test_calibration_observes_the_database_on_every_run(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    patched.orchestrator.reset.return_value = _handles(with_dsns=True)
+    observer_class = MagicMock()
+    observer_class.diff.return_value = pipeline_module.DBDiff(tables={})
+
+    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+        list(run_pipeline(_manifest(with_database=True, calibration_runs=3)))
+
+    # Before and after, per version, per run.
+    assert observer_class.return_value.snapshot.call_count == 12
+
+
+def test_attached_runs_skip_calibration_and_say_so(patched: _Patched) -> None:
+    events = list(
+        run_pipeline(_manifest(calibration_runs=3), base_url=BASE_URL, target_url=TARGET_URL)
+    )
+
+    skipped = _only(events, "calibration_skipped")
+    assert skipped.data["calibration_runs"] == 3
+    assert "calibrating" not in _stages(events)
+    assert patched.run_workflows.call_count == 1
+    assert patched.compare.call_args.kwargs["instability"] is None
+
+
+def test_a_failed_reset_ends_the_run_and_tears_down(patched: _Patched) -> None:
+    patched.orchestrator.reset.side_effect = OrchestratorError("failed to recreate base postgres database")
+
+    events = list(run_pipeline(_manifest(calibration_runs=3)))
+
+    assert events[-1].stage == "error"
+    assert events[-1].data["error_type"] == "OrchestratorError"
+    patched.orchestrator.cleanup.assert_called_once()

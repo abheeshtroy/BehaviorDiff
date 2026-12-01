@@ -187,6 +187,11 @@ class NormalizeConfig(StrictModel):
     uuid_fields: list[str] = Field(default_factory=list)
     numeric_tolerance: StrictFloat = Field(default=0.0, ge=0.0)
     ignore_row_order: list[str] = Field(default_factory=list)
+    # How many times the workflows run against each version, counting the
+    # comparison run itself. Fields that vary across those identical runs are
+    # nondeterministic and are suppressed alongside ignore_fields. 1 turns
+    # calibration off: one run per version, rules only.
+    calibration_runs: StrictInt = Field(default=3, ge=1)
 
 
 class Manifest(StrictModel):

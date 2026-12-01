@@ -11,6 +11,11 @@ Stages, in the order a successful run yields them:
     environments_starting        about to start (or attach to) both versions
     environments_ready           both versions are reachable
     database_observation_skipped a dsn is missing, so no DB observation
+    calibration_skipped          calibration_runs > 1 but the versions can't be
+                                 reset between runs (attached, not orchestrated)
+    calibrating                  one extra run of every workflow against both
+                                 versions, to measure nondeterminism (one event
+                                 per run; none when calibration_runs is 1)
     observing_database           snapshotting tables (data.phase before/after)
     workflow_started             one workflow is about to run
     workflow_completed           that workflow finished
@@ -18,6 +23,8 @@ Stages, in the order a successful run yields them:
     observing_http               structuring and diffing HTTP observations
     observing_outbound           diffing recorded outbound calls (only when
                                  outbound proxies ran)
+    calibration_complete         fields measured as nondeterministic across the
+                                 runs (only when calibration ran)
     comparing                    turning observer diffs into findings
     classifying                  advisory AI layer (only when a diff is given)
     persisting                   writing the run to the store
@@ -53,15 +60,16 @@ from ai.workflow_gen import (
     WorkflowProposal,
     generate_workflows,
 )
+from engine.calibration import CalibrationSamples, MeasuredInstability
 from engine.comparator import compare
 from engine.manifest import Manifest
-from engine.observers.http import HttpObserver
-from engine.observers.datastore import DatastoreObserver
+from engine.observers.http import HttpObservation, HttpObserver
+from engine.observers.datastore import DatastoreObserver, DBDiff
 from engine.observers.mysql import MySQLObserver
 from engine.observers.postgres import PostgresObserver
 from engine.observers.proxy import OutboundCallDiff, ProxyObserver
 from engine.orchestrator import Orchestrator, OrchestratorError, RunHandles
-from engine.runner import RunnerError, run_workflows
+from engine.runner import RunnerError, WorkflowResult, run_workflows
 from web.store import save_run
 
 log = structlog.get_logger(__name__)
@@ -199,11 +207,42 @@ def run_pipeline(
                 {"reason": "a dsn is missing for one or both versions", "database_type": manifest.database.type},
             )
 
-        base_db_before = target_db_before = None
         observer_class: type[DatastoreObserver] | None = None
         if observe_db:
             assert manifest.database is not None
             observer_class = _datastore_observer(manifest.database.type)
+
+        # Calibration: run the workflows N-1 extra times against both versions,
+        # resetting both to their seeded state after each, then count the
+        # comparison run below as the Nth. Whatever varies across those
+        # identical runs of one version is nondeterministic, and the comparator
+        # sets it aside. N=1 adds no runs at all.
+        calibration_runs = manifest.normalize.calibration_runs
+        samples: CalibrationSamples | None = None
+        if calibration_runs > 1 and orchestrator is None:
+            yield emit(
+                "calibration_skipped",
+                "Skipping calibration: attached versions can't be reset between runs",
+                {
+                    "reason": "attached to already-running versions, whose state can't be reset between runs",
+                    "calibration_runs": calibration_runs,
+                },
+            )
+        elif calibration_runs > 1:
+            assert orchestrator is not None
+            samples = CalibrationSamples()
+            for run in range(1, calibration_runs):
+                yield emit(
+                    "calibrating",
+                    f"Calibration run {run} of {calibration_runs}: measuring nondeterminism",
+                    {"run": run, "runs": calibration_runs},
+                )
+                samples.add_run(*_observe_once(manifest, handles, observer_class))
+                handles = orchestrator.reset()
+
+        base_db_before = target_db_before = None
+        if observe_db:
+            assert manifest.database is not None and observer_class is not None
             tables = manifest.database.observe_tables
             yield emit(
                 "observing_database",
@@ -255,6 +294,7 @@ def run_pipeline(
 
         # Observe the database
         db_diff = None
+        base_delta = target_delta = None
         if observe_db:
             assert manifest.database is not None
             assert base_db_before is not None and target_db_before is not None
@@ -286,6 +326,25 @@ def run_pipeline(
                 },
             )
 
+        instability: MeasuredInstability | None = None
+        if samples is not None:
+            samples.add_run(base_obs, target_obs, base_delta, target_delta)
+            instability = samples.measure(manifest.normalize)
+            yield emit(
+                "calibration_complete",
+                f"Calibrated over {instability.runs} run(s) per version: "
+                f"{instability.unstable_field_count} nondeterministic field(s)",
+                {
+                    "runs": instability.runs,
+                    "unstable_fields": instability.unstable_field_count,
+                    "http": {
+                        workflow: {str(step): sorted(paths) for step, paths in steps.items()}
+                        for workflow, steps in instability.http.items()
+                    },
+                    "database": {table: sorted(cols) for table, cols in instability.database.items()},
+                },
+            )
+
         duration = time.monotonic() - start
 
         # Compare
@@ -299,6 +358,7 @@ def run_pipeline(
             total_workflows=len(workflow_results),
             total_steps=total_steps,
             duration_seconds=round(duration, 2),
+            instability=instability,
         )
 
         # AI layer: intent extraction + finding classification. Advisory only —
@@ -362,6 +422,38 @@ def run_pipeline(
     finally:
         if orchestrator:
             orchestrator.cleanup()
+
+
+def _observe_once(
+    manifest: Manifest,
+    handles: RunHandles,
+    observer_class: type[DatastoreObserver] | None,
+) -> tuple[list[HttpObservation], list[HttpObservation], DBDiff | None, DBDiff | None]:
+    """One silent calibration run: every workflow against both versions, observed.
+
+    Observes the same surfaces the comparison run does — HTTP responses and,
+    when observer_class is given, each version's database delta — and returns
+    (base_http, target_http, base_delta, target_delta).
+    """
+    tables = manifest.database.observe_tables if manifest.database and observer_class else []
+    if observer_class is not None:
+        base_before = observer_class(handles.base_database_dsn).snapshot(tables)
+        target_before = observer_class(handles.target_database_dsn).snapshot(tables)
+
+    with httpx.Client() as client:
+        workflow_results: list[WorkflowResult] = run_workflows(manifest.workflows, handles, client=client)
+    base_http, target_http = HttpObserver().observe(workflow_results)
+
+    if observer_class is None:
+        return base_http, target_http, None, None
+    base_after = observer_class(handles.base_database_dsn).snapshot(tables)
+    target_after = observer_class(handles.target_database_dsn).snapshot(tables)
+    return (
+        base_http,
+        target_http,
+        observer_class.diff(base_before, base_after),
+        observer_class.diff(target_before, target_after),
+    )
 
 
 def _outbound_diff(handles: RunHandles) -> OutboundCallDiff | None:

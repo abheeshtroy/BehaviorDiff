@@ -8,6 +8,13 @@ the way so that noise (ignored fields, UUIDs, floating-point jitter) doesn't
 surface as a finding. Response headers aren't walked by the normalizer, but the
 manifest's ignore_fields still applies to them under the path "headers.<name>".
 
+Suppression has two inputs. The manifest's rules (NormalizeConfig) are applied
+first. Then, when calibration measured them, fields shown to vary across
+identical runs of one version (engine/calibration.py's MeasuredInstability)
+are set aside for the step or table they were measured in: a difference that
+only touches nondeterministic fields is noise, never a finding. Without a
+measurement the comparison is rules-only.
+
 Base and target are normalized independently (a fresh Normalizer per side),
 the same pattern normalizer.detect_instability uses for repeated runs of one
 version: it makes UUID placeholders positional ("first UUID seen on this
@@ -22,6 +29,7 @@ from typing import Any, Literal
 import structlog
 from pydantic import BaseModel, Field
 
+from engine.calibration import MeasuredInstability, differs_outside
 from engine.manifest import DatabaseType, NormalizeConfig
 from engine.normalizer import Normalizer, is_ignored_field
 from engine.observers.http import HttpDiff
@@ -89,7 +97,7 @@ def _normalize_independently(value: Any, config: NormalizeConfig) -> Any:
     return normalized
 
 
-def _compare_http(diff: HttpDiff, config: NormalizeConfig) -> Finding | None:
+def _compare_http(diff: HttpDiff, config: NormalizeConfig, unstable: set[str]) -> Finding | None:
     normalized_base_body = _normalize_independently(diff.base.body, config)
     normalized_target_body = _normalize_independently(diff.target.body, config)
     body_changed = normalized_base_body != normalized_target_body
@@ -103,11 +111,22 @@ def _compare_http(diff: HttpDiff, config: NormalizeConfig) -> Finding | None:
         name for name in diff.changed_headers if not is_ignored_field(f"headers.{name}", config)
     ]
 
-    if not (diff.status_changed or body_changed or changed_headers):
+    status_changed = diff.status_changed
+    if not (status_changed or body_changed or changed_headers):
         return None
 
+    # Measured noise: whatever varied across identical runs of this step.
+    if unstable:
+        status_changed = status_changed and "status" not in unstable
+        changed_headers = [name for name in changed_headers if f"headers.{name}" not in unstable]
+        body_changed = body_changed and differs_outside(
+            normalized_base_body, normalized_target_body, unstable, prefix="body"
+        )
+        if not (status_changed or body_changed or changed_headers):
+            return None
+
     parts: list[str] = []
-    if diff.status_changed:
+    if status_changed:
         parts.append(f"status {diff.base.status_code} -> {diff.target.status_code}")
     if body_changed:
         parts.append("body changed")
@@ -126,11 +145,17 @@ def _compare_http(diff: HttpDiff, config: NormalizeConfig) -> Finding | None:
 
 
 def _compare_database_modified(
-    table: str, row_change: RowChange, config: NormalizeConfig, database_type: DatabaseType
+    table: str,
+    row_change: RowChange,
+    config: NormalizeConfig,
+    database_type: DatabaseType,
+    unstable_columns: set[str],
 ) -> Finding | None:
     normalized_before = _normalize_independently(row_change.before, config)
     normalized_after = _normalize_independently(row_change.after, config)
     if normalized_before == normalized_after:
+        return None
+    if unstable_columns and not differs_outside(normalized_before, normalized_after, unstable_columns):
         return None
 
     return Finding(
@@ -144,7 +169,7 @@ def _compare_database_modified(
 
 
 def _compare_database(
-    diff: DBDiff, config: NormalizeConfig, database_type: DatabaseType
+    diff: DBDiff, config: NormalizeConfig, database_type: DatabaseType, instability: MeasuredInstability
 ) -> tuple[list[Finding], int]:
     findings: list[Finding] = []
     suppressed = 0
@@ -173,7 +198,9 @@ def _compare_database(
                 )
             )
         for row_change in table_diff.modified:
-            finding = _compare_database_modified(table, row_change, config, database_type)
+            finding = _compare_database_modified(
+                table, row_change, config, database_type, instability.database_columns(table)
+            )
             if finding is None:
                 suppressed += 1
             else:
@@ -219,18 +246,25 @@ def compare(
     total_steps: int,
     duration_seconds: float,
     database_type: DatabaseType | None = None,
+    instability: MeasuredInstability | None = None,
 ) -> ComparisonResult:
     """Combine every observer's diff output into one ComparisonResult.
 
     database_diff and outbound_diff are optional since a manifest may not
     configure a database or outbound services at all. database_type names the
     engine database_diff came from, and is required alongside it.
+
+    instability is what calibration measured; None (or an empty measurement)
+    leaves the comparison to the manifest's rules alone.
     """
     findings: list[Finding] = []
     noise = NoiseSummary()
+    measured = instability or MeasuredInstability()
 
     for http_diff in http_diffs:
-        finding = _compare_http(http_diff, normalize_config)
+        finding = _compare_http(
+            http_diff, normalize_config, measured.http_paths(http_diff.workflow, http_diff.step_index)
+        )
         if finding is None:
             noise.http_suppressed += 1
         else:
@@ -239,7 +273,9 @@ def compare(
     if database_diff is not None:
         if database_type is None:
             raise ValueError("compare() needs database_type to label findings from database_diff")
-        database_findings, suppressed = _compare_database(database_diff, normalize_config, database_type)
+        database_findings, suppressed = _compare_database(
+            database_diff, normalize_config, database_type, measured
+        )
         findings.extend(database_findings)
         noise.database_suppressed += suppressed
 

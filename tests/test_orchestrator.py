@@ -756,3 +756,103 @@ class TestDatabaseTypeDispatch:
             assert call.kwargs["ports"] == {"5432/tcp": ("127.0.0.1",)}
         assert handles.base_database_dsn is not None and handles.base_database_dsn.startswith("postgresql://")
         assert "@127.0.0.1:55432/" in handles.base_database_dsn
+
+
+class TestReset:
+    """reset() returns both versions to their seeded, freshly started state."""
+
+    def _start_postgres(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> tuple[Orchestrator, list[MagicMock], MagicMock]:
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "seed.sql").write_text("insert into orders default values;")
+        containers = [
+            _make_container("pg-base", 5432, 55432),
+            _make_container("pg-target", 5432, 55433),
+            _make_container("base", 8000, 18000),
+            _make_container("target", 8000, 18001),
+        ]
+        orch = Orchestrator(_manifest(with_database=True), docker_client=_make_client(containers))
+        monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.__exit__.return_value = False
+        connect = MagicMock(return_value=conn)
+        monkeypatch.setattr(orch_module.psycopg, "connect", connect)
+        monkeypatch.setattr(orch_module.httpx, "get", MagicMock(return_value=MagicMock(status_code=200)))
+        _quiet_waits(monkeypatch)
+        orch.start()
+        return orch, containers, connect
+
+    def test_reset_recreates_and_reseeds_each_database_and_restarts_the_apps(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        orch, containers, connect = self._start_postgres(monkeypatch, tmp_path)
+        _pg_base, _pg_target, base_app, target_app = containers
+        connect.reset_mock()
+        conn = connect.return_value
+
+        handles = orch.reset()
+
+        base_app.stop.assert_called_once()
+        target_app.stop.assert_called_once()
+        base_app.start.assert_called_once()
+        target_app.start.assert_called_once()
+        statements = [c.args[0] for c in conn.execute.call_args_list]
+        assert statements.count('DROP DATABASE IF EXISTS "behaviordiff" WITH (FORCE)') == 2
+        assert statements.count('CREATE DATABASE "behaviordiff" OWNER "behaviordiff"') == 2
+        assert statements.count("insert into orders default values;") == 2
+        # The drop runs from the maintenance database, never the one being dropped.
+        admin_dsns = [c.args[0] for c in connect.call_args_list if c.args[0].endswith("/postgres")]
+        assert len(admin_dsns) == 2
+        assert handles.base_url == "http://localhost:18000"
+        assert "55432" in (handles.base_database_dsn or "")
+
+    def test_reset_reads_the_app_ports_again(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        orch, containers, _connect = self._start_postgres(monkeypatch, tmp_path)
+        containers[2].ports = {"8000/tcp": [{"HostPort": "19000"}]}
+
+        handles = orch.reset()
+
+        assert handles.base_url == "http://localhost:19000"
+
+    def test_reset_clears_what_the_proxies_recorded(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        orch, _containers, _connect = self._start_postgres(monkeypatch, tmp_path)
+        proxy = MagicMock()
+        orch._base_proxy_observers.append(proxy)
+
+        orch.reset()
+
+        proxy.reset.assert_called_once()
+
+    def test_reset_before_start_fails_loudly(self) -> None:
+        orch = Orchestrator(_manifest(with_database=False), docker_client=MagicMock())
+
+        with pytest.raises(OrchestratorError, match="before start"):
+            orch.reset()
+
+    def test_mysql_reset_recreates_the_database_as_root(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        # Sets up the mocks for a mysql run; the orchestrator itself is built here so reset() can be called.
+        _start_mysql_run(monkeypatch, tmp_path)
+        orch = Orchestrator(
+            _mysql_manifest(),
+            docker_client=_make_client(
+                [
+                    _make_container("my-base", 3306, 33306),
+                    _make_container("my-target", 3306, 33307),
+                    _make_container("base", 8000, 18000),
+                    _make_container("target", 8000, 18001),
+                ]
+            ),
+        )
+        orch.start()
+        connect = orch_module.pymysql.connect
+        cursor = connect.return_value.cursor.return_value
+        connect.reset_mock()
+        cursor.execute.reset_mock()
+
+        orch.reset()
+
+        root_calls = [c for c in connect.call_args_list if c.kwargs.get("user") == "root"]
+        assert len(root_calls) == 2
+        statements = [c.args[0] for c in cursor.execute.call_args_list]
+        assert statements.count("DROP DATABASE IF EXISTS `behaviordiff`") == 2
+        assert statements.count("CREATE DATABASE `behaviordiff`") == 2

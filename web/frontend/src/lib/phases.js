@@ -19,12 +19,15 @@ export const PHASES = [
 const STAGE_PHASE = {
   environments_starting: 0,
   environments_ready: 0,
+  calibration_skipped: 1,
+  calibrating: 1,
   workflow_started: 1,
   workflow_completed: 1,
   workflows_complete: 1,
   observing_http: 2,
   observing_database: 2,
   database_observation_skipped: 2,
+  calibration_complete: 2,
   comparing: 2,
   classifying: 3,
   // Saving is the tail of the run and has no phase of its own; it belongs
