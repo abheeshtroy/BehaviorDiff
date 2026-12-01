@@ -35,7 +35,12 @@ Manifest parser (engine/manifest.py)
     ▼
 Orchestrator (engine/orchestrator.py)
     │  Docker lifecycle: build images, start containers,
-    │  separate database (Postgres or MySQL) per version, wait for healthchecks
+    │  separate database (Postgres or MySQL) per version, wait for healthchecks;
+    │  reset both versions to their seeded state between calibration runs
+    ▼
+Calibration (engine/calibration.py)
+    │  Run the workflows N times per version (normalize.calibration_runs,
+    │  default 3); fields that vary across identical runs are nondeterministic
     ▼
 Runner (engine/runner.py)
     │  Execute workflows against both versions in lockstep
@@ -49,10 +54,11 @@ Observers (engine/observers/)
     ▼
 Normalizer (engine/normalizer.py)
     │  UUID remapping, field ignoring, numeric tolerance,
-    │  instability detection via repeated runs
+    │  instability detection over calibration's repeated runs
     ▼
 Comparator (engine/comparator.py)
-    │  Unifies all observer diffs into structured findings
+    │  Unifies all observer diffs into structured findings, suppressing
+    │  ignore rules and measured nondeterminism alike
     ▼
 AI Layer (ai/)
     ├── intent.py:       git diff → structured intent (what the change claims to do)
@@ -274,7 +280,7 @@ directory relative to the manifest (default `.`); `compare.base_ref` and
 `compare.target_ref` are Git refs. Each workflow has ordered HTTP steps, with
 optional JSON bodies and captures. Optional `database` config observes
 Postgres or MySQL tables (`database.type: postgres | mysql`), `outbound` config mocks external HTTP services, and
-`normalize` suppresses measured nondeterminism. Unknown keys are rejected.
+`normalize` controls noise suppression. Unknown keys are rejected.
 Capture selectors must name a response-body field, such as `$.cart_id`; whole-response
 selectors `$` and `$.` are not supported.
 
@@ -454,7 +460,14 @@ manifest is one of the demo ones, and otherwise just doesn't draw those views.
 
 **Dual-track variable capture.** When a workflow step captures a value (like `cart_id`), each version captures its own. The base version's cart ID is used for base's subsequent requests, the target's for target's. The normalizer's UUID remapping handles comparison.
 
-**Noise suppression by measurement.** Run the same workflow 3x against one version. Anything that varies between runs is nondeterministic — suppress it. Don't rely on rules alone.
+**Noise suppression by measurement.** Before comparing, the engine runs the workflows N times against each version (`normalize.calibration_runs`, default 3), resetting both versions to their freshly seeded state before every run: each database is dropped, recreated, and seeded again, the apps restart, and the outbound recordings are cleared. The comparison run itself counts as the Nth. Any field whose normalized value varies across those identical runs of one version — in an HTTP status, header, or body, or a database column — is nondeterministic and can't be evidence of a behavioral change. It is suppressed alongside the manifest's `ignore_fields`, scoped to the workflow step or table it was measured in, and the unstable sets of base and target are unioned. A finding is still reported if anything stable differs, and its evidence stays raw. `noise_summary` counts what was suppressed by rule and by measurement separately, and the run's `calibration_complete` event lists the fields measured as nondeterministic. Set `calibration_runs: 1` for a single, rules-only run per version: faster, but noise you didn't predict in a rule becomes a finding. Calibration needs the engine to own the environments, so it is skipped (with a `calibration_skipped` event) when attaching to running versions with `--base-url`/`--target-url`.
+
+```yaml
+normalize:
+  ignore_fields: ["*.created_at", "headers.date"]
+  uuid_fields: ["*.cart_id"]
+  calibration_runs: 3   # runs per version, comparison included; 1 = rules only
+```
 
 **Evidence over assertion.** Every finding includes the raw data. Never report a difference without proof.
 

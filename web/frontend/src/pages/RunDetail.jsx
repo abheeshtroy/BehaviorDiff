@@ -9,7 +9,7 @@ import StateNotice from "../components/StateNotice";
 import TimelineScrubber from "../components/TimelineScrubber";
 import { changeIntent, humanizeFinding, runHeadline } from "../lib/findings";
 import { scenarioForManifest } from "../lib/scenarios";
-import { CATEGORY_ACCENT, CATEGORY_BADGE, categoryBadgeLabel, totalSuppressed } from "../lib/surfaces";
+import { CATEGORY_ACCENT, CATEGORY_BADGE, categoryBadgeLabel, suppressedBreakdown, totalSuppressed } from "../lib/surfaces";
 
 const CLASS_BADGE = { intended: "badge-green", suspicious: "badge-red", noise: "badge-muted" };
 const SEV_ICON = { changed: "~", added: "+", removed: "−" };
@@ -132,6 +132,7 @@ export default function RunDetail() {
   const findings = result.findings || [];
   const noise = result.noise_summary || {};
   const suppressed = totalSuppressed(noise);
+  const breakdown = suppressedBreakdown(noise);
   const suspicious = classification?.classifications?.filter(c => c.classification === "suspicious").length || 0;
   const headline = runHeadline(run);
   const intent = changeIntent(run);
@@ -215,7 +216,11 @@ export default function RunDetail() {
             <div className="findings-title">
               Findings <span className="findings-count">{findings.length}</span>
             </div>
-            {suppressed > 0 && <span className="findings-sup">{suppressed} suppressed by normalization</span>}
+            {suppressed > 0 && (
+              <span className="findings-sup">
+                {suppressed} suppressed by normalization{breakdown && ` (${breakdown})`}
+              </span>
+            )}
           </div>
 
           {findings.length === 0 ? (

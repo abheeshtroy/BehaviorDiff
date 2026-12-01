@@ -443,3 +443,56 @@ def test_an_empty_measurement_is_the_rules_only_comparison() -> None:
     )
 
     assert compare(**kwargs, instability=_measured()).findings == compare(**kwargs).findings
+
+
+def test_noise_summary_tells_measured_from_rule_suppression() -> None:
+    rule_noise = _workflow_result(
+        "wf-rule", base=_capture(body={"created_at": "t1"}), target=_capture(body={"created_at": "t2"})
+    )
+    measured_noise = _workflow_result(
+        "wf-measured", base=_capture(body={"nonce": 1}), target=_capture(body={"nonce": 2})
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(rule_noise) + _http_diffs(measured_noise),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(ignore_fields=["*.created_at"]),
+        instability=_measured(http={"wf-measured": {0: {"body.nonce"}}}),
+        **_metadata_kwargs(),
+    )
+
+    noise = result.noise_summary
+    assert result.findings == []
+    assert noise.total_suppressed == 2
+    assert noise.rule_suppressed == 1
+    assert noise.measured_suppressed == 1
+    assert noise.measured_http_suppressed == 1
+    assert noise.calibration_runs == 3
+
+
+def test_a_difference_rules_already_suppress_is_never_counted_as_measured() -> None:
+    workflow_result = _workflow_result(
+        "wf", base=_capture(body={"created_at": "t1"}), target=_capture(body={"created_at": "t2"})
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(workflow_result),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(ignore_fields=["*.created_at"]),
+        instability=_measured(http={"wf": {0: {"body.created_at"}}}),
+        **_metadata_kwargs(),
+    )
+
+    assert result.noise_summary.rule_suppressed == 1
+    assert result.noise_summary.measured_suppressed == 0
+
+
+def test_a_rules_only_comparison_reports_one_run_and_nothing_measured() -> None:
+    result = compare(
+        http_diffs=[], database_diff=None, outbound_diff=None, normalize_config=_config(), **_metadata_kwargs()
+    )
+
+    assert result.noise_summary.calibration_runs == 1
+    assert result.noise_summary.measured_suppressed == 0

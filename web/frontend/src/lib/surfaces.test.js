@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { categoryBadgeLabel, databaseLabel, totalSuppressed, CATEGORY_BADGE } from "./surfaces";
+import {
+  categoryBadgeLabel,
+  databaseLabel,
+  measuredSuppressed,
+  suppressedBreakdown,
+  totalSuppressed,
+  CATEGORY_BADGE,
+} from "./surfaces";
 
 describe("categoryBadgeLabel", () => {
   it("badges a database finding with its concrete engine", () => {
@@ -32,5 +39,23 @@ describe("totalSuppressed", () => {
 
   it("colours the database surface", () => {
     expect(CATEGORY_BADGE.database).toBe("badge-purple");
+  });
+});
+
+describe("suppressedBreakdown", () => {
+  it("splits suppressed differences into rule and measurement", () => {
+    const noise = {
+      http_suppressed: 4,
+      database_suppressed: 1,
+      measured_http_suppressed: 2,
+      measured_database_suppressed: 0,
+    };
+    expect(measuredSuppressed(noise)).toBe(2);
+    expect(suppressedBreakdown(noise)).toBe("3 by rule, 2 by measurement");
+  });
+
+  it("says nothing extra when measurement suppressed nothing, as in runs stored before calibration", () => {
+    expect(suppressedBreakdown({ http_suppressed: 2, database_suppressed: 0 })).toBe("");
+    expect(suppressedBreakdown(null)).toBe("");
   });
 });

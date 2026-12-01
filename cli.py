@@ -14,6 +14,7 @@ from ai.classifier import ClassificationResult
 from ai.intent import ChangeIntent
 from ai.manifest_gen import ManifestGenerationError, generate_manifest, scan_repo
 from ai.workflow_gen import WorkflowProposal
+from engine.comparator import NoiseSummary
 from engine.manifest import load_manifest, ManifestError
 from engine.pipeline import RunEvent, run_pipeline
 from engine.report import write_report
@@ -389,6 +390,17 @@ def _print_proposal(proposal: WorkflowProposal) -> None:
         print(f"  Coverage: {proposal.coverage_notes}\n")
 
 
+def _suppressed_note(noise: NoiseSummary) -> str:
+    """How many differences were suppressed, split by rule and by measurement when both played a part."""
+    note = f"{noise.total_suppressed} differences suppressed by normalization"
+    if noise.measured_suppressed:
+        note += (
+            f": {noise.rule_suppressed} by rule, {noise.measured_suppressed} by measurement "
+            f"over {noise.calibration_runs} runs"
+        )
+    return note
+
+
 def _print_human(
     result,
     *,
@@ -414,7 +426,7 @@ def _print_human(
     if not findings:
         print("\n  No behavioral differences found.\n")
         if noise and noise.total_suppressed > 0:
-            print(f"  ({noise.total_suppressed} differences suppressed by normalization)\n")
+            print(f"  ({_suppressed_note(noise)})\n")
         if proposal is not None:
             _print_proposal(proposal)
         return
@@ -442,7 +454,7 @@ def _print_human(
         print(f"  Assessment: {classification.summary}\n")
 
     if noise and noise.total_suppressed > 0:
-        print(f"  ({noise.total_suppressed} differences suppressed by normalization)\n")
+        print(f"  ({_suppressed_note(noise)})\n")
 
     if proposal is not None:
         _print_proposal(proposal)

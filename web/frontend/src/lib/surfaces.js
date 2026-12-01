@@ -53,3 +53,18 @@ export function categoryBadgeLabel(finding) {
 export function totalSuppressed(noise) {
   return (noise?.http_suppressed ?? 0) + (noise?.database_suppressed ?? 0);
 }
+
+/** The part of totalSuppressed that only calibration's measurement suppressed. */
+export function measuredSuppressed(noise) {
+  return (noise?.measured_http_suppressed ?? 0) + (noise?.measured_database_suppressed ?? 0);
+}
+
+/**
+ * "3 by rule, 2 by measurement" — or "" when measurement suppressed nothing,
+ * so a rules-only run (and every run stored before calibration) reads as before.
+ */
+export function suppressedBreakdown(noise) {
+  const measured = measuredSuppressed(noise);
+  if (measured === 0) return "";
+  return `${totalSuppressed(noise) - measured} by rule, ${measured} by measurement`;
+}
