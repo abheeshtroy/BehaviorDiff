@@ -281,6 +281,13 @@ directory relative to the manifest (default `.`); `compare.base_ref` and
 optional JSON bodies and captures. Optional `database` config observes
 Postgres or MySQL tables (`database.type: postgres | mysql`), `outbound` config mocks external HTTP services, and
 `normalize` controls noise suppression. Unknown keys are rejected.
+Before each after-snapshot the observed tables are read until two consecutive
+reads match, so writes an app makes after it has answered (a background task, a
+queue consumer) are captured: `database.settle_interval` (default `0.25` s) is
+the wait between reads and `database.settle_timeout` (default `5` s) caps it,
+logging a warning if the tables never went quiet; `settle_timeout: 0` takes a
+single snapshot. A write delayed by longer than one interval after the previous
+change is not waited for.
 Capture selectors must name a response-body field, such as `$.cart_id`; whole-response
 selectors `$` and `$.` are not supported.
 

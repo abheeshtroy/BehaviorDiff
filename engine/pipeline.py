@@ -64,7 +64,7 @@ from engine.calibration import CalibrationSamples, MeasuredInstability
 from engine.comparator import compare
 from engine.manifest import Manifest
 from engine.observers.http import HttpObservation, HttpObserver
-from engine.observers.datastore import DatastoreObserver, DBDiff
+from engine.observers.datastore import DatastoreObserver, DBDiff, Snapshot
 from engine.observers.mysql import MySQLObserver
 from engine.observers.postgres import PostgresObserver
 from engine.observers.proxy import OutboundCallDiff, ProxyObserver
@@ -305,8 +305,8 @@ def run_pipeline(
                 f"Snapshotting {len(tables)} table(s) after the workflows ran",
                 {"phase": "after", "tables": list(tables), "database_type": manifest.database.type},
             )
-            base_db_after = observer_class(handles.base_database_dsn).snapshot(tables)
-            target_db_after = observer_class(handles.target_database_dsn).snapshot(tables)
+            base_db_after = _settled(observer_class(handles.base_database_dsn), tables, manifest)
+            target_db_after = _settled(observer_class(handles.target_database_dsn), tables, manifest)
             base_delta = observer_class.diff(base_db_before, base_db_after)
             target_delta = observer_class.diff(target_db_before, target_db_after)
             db_diff = observer_class.compare_deltas(base_delta, target_delta, config=manifest.normalize)
@@ -446,13 +446,23 @@ def _observe_once(
 
     if observer_class is None:
         return base_http, target_http, None, None
-    base_after = observer_class(handles.base_database_dsn).snapshot(tables)
-    target_after = observer_class(handles.target_database_dsn).snapshot(tables)
+    base_after = _settled(observer_class(handles.base_database_dsn), tables, manifest)
+    target_after = _settled(observer_class(handles.target_database_dsn), tables, manifest)
     return (
         base_http,
         target_http,
         observer_class.diff(base_before, base_after),
         observer_class.diff(target_before, target_after),
+    )
+
+
+def _settled(observer: DatastoreObserver, tables: list[str], manifest: Manifest) -> Snapshot:
+    """An after-snapshot taken once the version's writes have landed (see settled_snapshot)."""
+    assert manifest.database is not None
+    return observer.settled_snapshot(
+        tables,
+        timeout_s=manifest.database.settle_timeout,
+        interval_s=manifest.database.settle_interval,
     )
 
 

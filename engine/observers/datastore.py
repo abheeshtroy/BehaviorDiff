@@ -21,13 +21,17 @@ are in CONTRIBUTING.md under "Adding a new SQL datastore".
 
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from typing import Any
 
+import structlog
 from pydantic import BaseModel, Field
 
 from engine.manifest import NormalizeConfig
 from engine.normalizer import Normalizer
+
+log = structlog.get_logger(__name__)
 
 
 def _pk_sort_key(pk: tuple[Any, ...]) -> tuple[str, ...]:
@@ -86,6 +90,42 @@ class DatastoreObserver(ABC):
         read or has no primary key, since row-by-row diffing depends on one.
         """
 
+    def settled_snapshot(self, tables: list[str], *, timeout_s: float, interval_s: float) -> Snapshot:
+        """Snapshot the tables once they stop changing.
+
+        An app can answer a request before it has finished writing: a
+        background task, an async job, a queue consumer may land its rows a
+        moment later. Reads repeat, interval_s apart, until two consecutive
+        reads hold the same rows, and the last one is returned. If timeout_s
+        passes first, the latest read is returned and the cap is logged — the
+        tables never went quiet, so the snapshot may be mid-write.
+
+        A timeout_s of 0 is a single read, the same as snapshot().
+        """
+        previous = self.snapshot(tables)
+        if timeout_s <= 0:
+            return previous
+
+        deadline = time.monotonic() + timeout_s
+        reads = 1
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                log.warning(
+                    "database did not settle before the cap; using the latest read",
+                    tables=tables,
+                    timeout_s=timeout_s,
+                    reads=reads,
+                )
+                return previous
+            time.sleep(min(interval_s, remaining))
+            current = self.snapshot(tables)
+            reads += 1
+            if _same_state(previous, current):
+                log.debug("database settled", tables=tables, reads=reads)
+                return current
+            previous = current
+
     @staticmethod
     def diff(before: Snapshot, after: Snapshot) -> DBDiff:
         return diff(before, after)
@@ -95,6 +135,20 @@ class DatastoreObserver(ABC):
         base_delta: DBDiff, target_delta: DBDiff, config: NormalizeConfig | None = None
     ) -> DBDiff:
         return compare_deltas(base_delta, target_delta, config)
+
+
+def _same_state(first: Snapshot, second: Snapshot) -> bool:
+    """True when two snapshots hold the same rows, whatever order the database returned them in."""
+    if first.primary_keys != second.primary_keys or first.tables.keys() != second.tables.keys():
+        return False
+    return all(
+        sorted(map(_row_key, first.tables[table])) == sorted(map(_row_key, second.tables[table]))
+        for table in first.tables
+    )
+
+
+def _row_key(row: dict[str, Any]) -> str:
+    return repr(sorted((column, repr(value)) for column, value in row.items()))
 
 
 def diff(before: Snapshot, after: Snapshot) -> DBDiff:

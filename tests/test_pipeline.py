@@ -237,8 +237,10 @@ def test_postgres_is_observed_before_and_after_the_workflows(patched: _Patched) 
     ]
     phases = [e.data["phase"] for e in events if e.stage == "observing_database"]
     assert phases == ["before", "after"]
-    # One snapshot per version per phase, and the deltas are what gets compared.
-    assert observer_class.return_value.snapshot.call_count == 4
+    # One snapshot per version per phase — the after one settled — and the
+    # deltas are what gets compared.
+    assert observer_class.return_value.snapshot.call_count == 2
+    assert observer_class.return_value.settled_snapshot.call_count == 2
     assert patched.compare.call_args.kwargs["database_diff"] is observer_class.compare_deltas.return_value
 
 
@@ -255,7 +257,8 @@ def test_a_mysql_manifest_is_observed_by_the_mysql_observer(patched: _Patched) -
     ):
         list(run_pipeline(parse_manifest(data)))
 
-    assert mysql_class.return_value.snapshot.call_count == 4
+    assert mysql_class.return_value.snapshot.call_count == 2
+    assert mysql_class.return_value.settled_snapshot.call_count == 2
     mysql_class.assert_any_call(BASE_DSN)
     mysql_class.assert_any_call(TARGET_DSN)
     postgres_class.assert_not_called()
@@ -784,8 +787,9 @@ def test_calibration_observes_the_database_on_every_run(patched: _Patched) -> No
     with patch.object(pipeline_module, "PostgresObserver", observer_class):
         list(run_pipeline(_manifest(with_database=True, calibration_runs=3)))
 
-    # Before and after, per version, per run.
-    assert observer_class.return_value.snapshot.call_count == 12
+    # Before and after (settled), per version, per run.
+    assert observer_class.return_value.snapshot.call_count == 6
+    assert observer_class.return_value.settled_snapshot.call_count == 6
 
 
 def test_attached_runs_skip_calibration_and_say_so(patched: _Patched) -> None:
@@ -808,3 +812,46 @@ def test_a_failed_reset_ends_the_run_and_tears_down(patched: _Patched) -> None:
     assert events[-1].stage == "error"
     assert events[-1].data["error_type"] == "OrchestratorError"
     patched.orchestrator.cleanup.assert_called_once()
+
+
+# -- settling before the after-snapshot ----------------------------------------
+
+
+class _LiveTable(pipeline_module.DatastoreObserver):
+    """A datastore whose one table is a shared list, so a test can write to it late."""
+
+    rows: list[dict[str, Any]] = []
+
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+
+    def snapshot(self, tables: list[str]) -> Any:
+        return pipeline_module.Snapshot(
+            tables={table: [dict(row) for row in self.rows] for table in tables},
+            primary_keys={table: ["id"] for table in tables},
+        )
+
+
+def test_a_write_landing_after_the_workflow_returns_is_captured(patched: _Patched) -> None:
+    import threading
+
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    _LiveTable.rows = []
+    late_write = threading.Timer(0.3, lambda: _LiveTable.rows.append({"id": 1, "status": "fulfilled"}))
+    original = patched.run_workflows.side_effect
+
+    def run_then_write_later(workflows, handles, client=None):  # noqa: ANN001, ANN202
+        # The app has answered; its background job writes 300ms later.
+        late_write.start()
+        return original(workflows, handles, client=client)
+
+    patched.run_workflows.side_effect = run_then_write_later
+    data = _manifest_dict(with_database=True)
+    data["database"].update({"observe_tables": ["jobs"], "settle_timeout": 3.0, "settle_interval": 0.2})
+
+    with patch.object(pipeline_module, "PostgresObserver", _LiveTable):
+        list(run_pipeline(parse_manifest(data)))
+    late_write.join()
+
+    db_diff = patched.compare.call_args.kwargs["database_diff"]
+    assert db_diff.tables["jobs"].inserted == [{"id": 1, "status": "fulfilled"}]

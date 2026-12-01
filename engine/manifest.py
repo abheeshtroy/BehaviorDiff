@@ -67,6 +67,14 @@ class DatabaseConfig(StrictModel):
     type: DatabaseType
     seed: str
     observe_tables: list[str] = Field(min_length=1)
+    # Before each after-snapshot, the observed tables are read repeatedly until
+    # two consecutive reads match, so writes an app makes after answering (a
+    # background task, a queue consumer) have landed. settle_interval is the
+    # wait between reads — a write that comes later than that after the
+    # previous change is not waited for. settle_timeout caps the whole wait; 0
+    # takes a single snapshot, as before settling existed.
+    settle_timeout: float = Field(default=5.0, ge=0)
+    settle_interval: float = Field(default=0.25, gt=0)
 
     @field_validator("observe_tables")
     @classmethod
