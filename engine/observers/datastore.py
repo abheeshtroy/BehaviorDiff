@@ -12,6 +12,11 @@ Observing a datastore splits into two halves:
     and the diff logic can be tested without a live database.
 
 Everything in this module is the second half, shared by every datastore.
+
+Adding another SQL datastore takes a DatabaseType value (engine/manifest.py),
+a DatastoreObserver subclass here in engine/observers/, and a dispatch entry in
+the pipeline and the orchestrator — never a change to this module. The steps
+are in CONTRIBUTING.md under "Adding a new SQL datastore".
 """
 
 from __future__ import annotations

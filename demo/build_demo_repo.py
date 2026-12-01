@@ -15,7 +15,11 @@ scratch every time.
 
 Writes demo/.demo-repo (cloned by the engine, one image built per ref) and
 demo/.demo-build/<branch> (plain trees, for docker-compose's build contexts).
-Both are gitignored.
+
+It also writes demo/.demo-repo-mysql the same way from demo/stock-api-mysql:
+a second, deliberately tiny app backed by MySQL rather than Postgres, so the
+benchmark has a case on the other datastore. Its scenarios are MYSQL_SCENARIOS.
+All three outputs are gitignored.
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ APP_DIR = DEMO_DIR / "shop-api"
 VARIANTS_DIR = DEMO_DIR / "variants"
 DEFAULT_REPO_DIR = DEMO_DIR / ".demo-repo"
 DEFAULT_BUILD_DIR = DEMO_DIR / ".demo-build"
+MYSQL_APP_DIR = DEMO_DIR / "stock-api-mysql"
+DEFAULT_MYSQL_REPO_DIR = DEMO_DIR / ".demo-repo-mysql"
 
 BASE_BRANCH = "main"
 
@@ -250,6 +256,20 @@ SCENARIOS = (
     ),
 )
 
+# The MySQL app's scenarios. Overlays still live in demo/variants/, prefixed
+# mysql- so it is clear which app they apply to.
+MYSQL_SCENARIOS = (
+    Scenario(
+        branch="bug/skip-stock-decrement",
+        overlay="mysql-bug-skip-stock-decrement",
+        subject="orders: reserve stock when the order ships, not when it is placed",
+        body=(
+            "Placing an order held a row lock on the SKU's inventory for the whole "
+            "request. Record the order now and let shipping take it off the shelf."
+        ),
+    ),
+)
+
 
 class DemoRepoError(Exception):
     """Raised when the demo repository cannot be built."""
@@ -259,10 +279,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo-dir", type=Path, default=DEFAULT_REPO_DIR, help="where to write the git repository")
     parser.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD_DIR, help="where to write the plain per-branch trees")
+    parser.add_argument(
+        "--mysql-repo-dir", type=Path, default=DEFAULT_MYSQL_REPO_DIR, help="where to write the MySQL app's repository"
+    )
     args = parser.parse_args(argv)
 
     try:
         build(args.repo_dir, args.build_dir)
+        build_mysql(args.mysql_repo_dir)
     except DemoRepoError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -270,6 +294,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nBuilt {_display(args.repo_dir)} with {len(SCENARIOS) + 1} refs:")
     print(f"  {BASE_BRANCH}")
     for scenario in SCENARIOS:
+        print(f"  {scenario.branch}")
+    print(f"\nBuilt {_display(args.mysql_repo_dir)} with {len(MYSQL_SCENARIOS) + 1} refs:")
+    print(f"  {BASE_BRANCH}")
+    for scenario in MYSQL_SCENARIOS:
         print(f"  {scenario.branch}")
     print("\nThe scenario manifests in demo/manifests/ point at it. Run one with:")
     print("  python cli.py demo/manifests/scenario1-checkout-validation.yaml")
@@ -279,26 +307,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def build(repo_dir: Path, build_dir: Path) -> None:
     """Create the demo repository and the per-branch trees, replacing any existing ones."""
-    _check_sources()
-
-    shutil.rmtree(repo_dir, ignore_errors=True)
     shutil.rmtree(build_dir, ignore_errors=True)
-
-    repo_dir.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(APP_DIR, repo_dir, ignore=COPY_EXCLUDES)
-
-    _git(repo_dir, "init", "--quiet", f"--initial-branch={BASE_BRANCH}")
-    # Committer identity is set on the repo so the script works on a machine
-    # with no global git config.
-    _git(repo_dir, "config", "user.name", "BehaviorDiff Demo")
-    _git(repo_dir, "config", "user.email", "demo@behaviordiff.local")
-    _commit_all(repo_dir, "shop-api: initial import", "The application as it stands on main.")
-    print(f"{BASE_BRANCH}: {_describe(repo_dir)}")
-
-    for scenario in SCENARIOS:
-        _build_branch(repo_dir, scenario)
-
-    _git(repo_dir, "checkout", "--quiet", BASE_BRANCH)
+    _build_repo(APP_DIR, SCENARIOS, repo_dir)
 
     # Plain trees for docker-compose, which builds images from directories
     # rather than refs.
@@ -309,16 +319,46 @@ def build(repo_dir: Path, build_dir: Path) -> None:
     _git(repo_dir, "checkout", "--quiet", BASE_BRANCH)
 
 
-def _build_branch(repo_dir: Path, scenario: Scenario) -> None:
+def build_mysql(repo_dir: Path) -> None:
+    """Create the MySQL app's repository, replacing any existing one.
+
+    No docker-compose trees: the MySQL scenario only runs through the engine.
+    """
+    _build_repo(MYSQL_APP_DIR, MYSQL_SCENARIOS, repo_dir)
+
+
+def _build_repo(app_dir: Path, scenarios: tuple[Scenario, ...], repo_dir: Path) -> None:
+    """main is app_dir as it stands; each scenario is one overlay commit off main."""
+    _check_sources(app_dir, scenarios)
+
+    shutil.rmtree(repo_dir, ignore_errors=True)
+    repo_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(app_dir, repo_dir, ignore=COPY_EXCLUDES)
+
+    _git(repo_dir, "init", "--quiet", f"--initial-branch={BASE_BRANCH}")
+    # Committer identity is set on the repo so the script works on a machine
+    # with no global git config.
+    _git(repo_dir, "config", "user.name", "BehaviorDiff Demo")
+    _git(repo_dir, "config", "user.email", "demo@behaviordiff.local")
+    _commit_all(repo_dir, f"{app_dir.name}: initial import", "The application as it stands on main.")
+    print(f"{app_dir.name} {BASE_BRANCH}: {_describe(repo_dir)}")
+
+    for scenario in scenarios:
+        _build_branch(repo_dir, scenario, app_dir)
+
+    _git(repo_dir, "checkout", "--quiet", BASE_BRANCH)
+
+
+def _build_branch(repo_dir: Path, scenario: Scenario, app_dir: Path = APP_DIR) -> None:
     overlay = VARIANTS_DIR / scenario.overlay
     _git(repo_dir, "checkout", "--quiet", "-b", scenario.branch, BASE_BRANCH)
 
-    changed = _apply_overlay(overlay, repo_dir)
+    changed = _apply_overlay(overlay, repo_dir, app_dir)
     _commit_all(repo_dir, scenario.subject, scenario.body)
     print(f"{scenario.branch}: {_describe(repo_dir)} ({', '.join(changed)})")
 
 
-def _apply_overlay(overlay: Path, repo_dir: Path) -> list[str]:
+def _apply_overlay(overlay: Path, repo_dir: Path, app_dir: Path = APP_DIR) -> list[str]:
     """Copy an overlay tree over the checkout. Returns the paths it replaced.
 
     An overlay may only replace files that already exist: it stands for an edit
@@ -331,7 +371,7 @@ def _apply_overlay(overlay: Path, repo_dir: Path) -> list[str]:
         destination = repo_dir / relative
         if not destination.is_file():
             raise DemoRepoError(
-                f"overlay {overlay.name} has {relative}, which does not exist in {APP_DIR.name}"
+                f"overlay {overlay.name} has {relative}, which does not exist in {app_dir.name}"
             )
         shutil.copy2(source, destination)
         replaced.append(str(relative))
@@ -340,10 +380,10 @@ def _apply_overlay(overlay: Path, repo_dir: Path) -> list[str]:
     return replaced
 
 
-def _check_sources() -> None:
-    if not (APP_DIR / "Dockerfile").is_file():
-        raise DemoRepoError(f"no Dockerfile in {APP_DIR}")
-    for scenario in SCENARIOS:
+def _check_sources(app_dir: Path = APP_DIR, scenarios: tuple[Scenario, ...] = SCENARIOS) -> None:
+    if not (app_dir / "Dockerfile").is_file():
+        raise DemoRepoError(f"no Dockerfile in {app_dir}")
+    for scenario in scenarios:
         overlay = VARIANTS_DIR / scenario.overlay
         if not overlay.is_dir():
             raise DemoRepoError(f"missing overlay directory for {scenario.branch}: {overlay}")

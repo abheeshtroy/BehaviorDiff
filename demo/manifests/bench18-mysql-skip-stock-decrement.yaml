@@ -1,0 +1,36 @@
+# Benchmark regression 18: placing an order no longer takes stock off the shelf.
+#
+# The MySQL case, against demo/stock-api-mysql. The order response is the same
+# on both versions — same id, same sku, same "placed" status — so HTTP sees
+# nothing. Base decrements inventory.on_hand and target doesn't, which only the
+# database surface can show: one row_modified finding on inventory, badged
+# MySQL via its database_type.
+app:
+  name: stock-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: mysql
+  seed: seed.sql
+  observe_tables:
+    - inventory
+    - orders
+
+compare:
+  base_ref: main
+  target_ref: bug/skip-stock-decrement
+  repo: ../.demo-repo-mysql  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: place-an-order
+    steps:
+      - method: POST
+        path: /api/orders
+        body: {"sku": "SHOE-42", "qty": 2}
+
+normalize:
+  ignore_fields:
+    - "headers.date"      # response clock, not behaviour

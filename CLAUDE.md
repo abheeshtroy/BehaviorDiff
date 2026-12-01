@@ -1,10 +1,10 @@
 # BehaviorDiff
 
-A change-aware differential testing engine. Runs two versions of an application under identical conditions, executes behavioral workflows against both, and compares a configured observation surface — HTTP responses, PostgreSQL state, outbound HTTP calls, logs, and latency.
+A change-aware differential testing engine. Runs two versions of an application under identical conditions, executes behavioral workflows against both, and compares a configured observation surface — HTTP responses, database state (Postgres or MySQL), outbound HTTP calls, logs, and latency.
 
 ## Architecture
 
-The engine is framework-agnostic. Any app that runs in Docker, speaks HTTP, and uses Postgres works. The manifest defines everything the engine needs to know about the app.
+The engine is framework-agnostic. Any app that runs in Docker, speaks HTTP, and uses Postgres or MySQL works. The manifest defines everything the engine needs to know about the app.
 
 ```
 CLI / Web API
@@ -13,7 +13,7 @@ Manifest parser (manifest.py)
     ↓
 Orchestrator (orchestrator.py)
   - Builds Docker images for both versions
-  - Starts containers with identical Postgres seeds
+  - Starts one database container per version (Postgres or MySQL, per database.type) with identical seeds
   - Waits for health checks
   - Tears down after comparison
     ↓
@@ -23,7 +23,8 @@ Runner (runner.py)
     ↓
 Observers (observers/)
   - http.py: captures request/response pairs
-  - postgres.py: snapshots selected tables before/after each workflow
+  - datastore.py: shared Snapshot/DBDiff models plus diff/compare_deltas (pure, engine-agnostic)
+  - postgres.py / mysql.py: snapshot selected tables before/after each workflow (see CONTRIBUTING.md to add another)
   - proxy.py: intercepts and records outbound HTTP calls
     ↓
 Normalizer (normalizer.py)
@@ -49,7 +50,7 @@ AI proposes and explains. Deterministic code verifies and decides. The engine mu
 - **Manifest-driven**: the engine knows nothing about any specific app. Everything comes from the manifest — start command, health check, database seed, tables to observe, outbound services, workflows.
 - **Noise suppression by measurement**: run the workflow 3x against the same version. Anything that varies is nondeterministic. Suppress it. Don't rely on rules alone.
 - **Evidence over assertion**: every finding includes the raw data (HTTP response, DB rows, outbound call). Never report a difference without showing the proof.
-- **Observations are a configured surface**: we observe HTTP responses, selected Postgres tables, outbound HTTP calls, logs, and latency. We do NOT claim to observe "everything."
+- **Observations are a configured surface**: we observe HTTP responses, selected database tables, outbound HTTP calls, logs, and latency. We do NOT claim to observe "everything."
 
 ## Code rules
 
@@ -57,7 +58,7 @@ AI proposes and explains. Deterministic code verifies and decides. The engine mu
 - Use pydantic for data models (manifest, findings, observations)
 - Use docker SDK for Python (not subprocess calls to docker CLI)
 - Use httpx for HTTP requests (async where appropriate)
-- Use psycopg for Postgres (not SQLAlchemy — we want raw queries for snapshot diffing)
+- Use psycopg for Postgres and PyMySQL for MySQL (not SQLAlchemy — we want raw queries for snapshot diffing)
 - Tests go in tests/ mirroring the source structure
 - No print() for output — use structlog
 - Error handling: fail loudly with clear messages, don't silently continue
@@ -80,7 +81,7 @@ app:
   dockerfile: Dockerfile  # optional, defaults to Dockerfile
 
 database:
-  type: postgres
+  type: postgres  # or mysql
   seed: seed.sql
   observe_tables:
     - orders

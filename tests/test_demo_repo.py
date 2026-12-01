@@ -52,6 +52,33 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
     return repo_dir, build_dir
 
 
+@pytest.fixture(scope="module")
+def built_mysql(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The MySQL app's repository, built once into a temporary directory."""
+    repo_dir = tmp_path_factory.mktemp("demo-mysql") / "repo"
+    builder.build_mysql(repo_dir)
+    return repo_dir
+
+
+def _is_mysql(manifest_path: Path) -> bool:
+    manifest = load_manifest(manifest_path)
+    return manifest.database is not None and manifest.database.type == "mysql"
+
+
+class TestGeneratedMySQLRepo:
+    def test_every_mysql_scenario_branch_exists_and_changes_only_its_overlay(self, built_mysql: Path) -> None:
+        for scenario in builder.MYSQL_SCENARIOS:
+            changed = set(_git(built_mysql, "diff", "--name-only", f"{builder.BASE_BRANCH}..{scenario.branch}").splitlines())
+            overlay = builder.VARIANTS_DIR / scenario.overlay
+            expected = {str(p.relative_to(overlay)) for p in overlay.rglob("*") if p.is_file()}
+            assert changed == expected, scenario.branch
+
+    def test_the_mysql_app_is_buildable_from_every_ref(self, built_mysql: Path) -> None:
+        for ref in (builder.BASE_BRANCH, *(s.branch for s in builder.MYSQL_SCENARIOS)):
+            tracked = set(_git(built_mysql, "ls-tree", "-r", "--name-only", ref).splitlines())
+            assert {"Dockerfile", "requirements.txt", "seed.sql", "app/main.py"} <= tracked, ref
+
+
 class TestGeneratedRepo:
     def test_every_scenario_branch_exists(self, built: tuple[Path, Path]) -> None:
         repo_dir, _ = built
@@ -124,28 +151,37 @@ class TestOverlaySources:
 class TestManifestsMatchTheRepo:
     """The manifests and the generator have to agree, or a run dies at checkout."""
 
-    def test_every_manifest_target_ref_is_a_generated_branch(self, built: tuple[Path, Path]) -> None:
-        repo_dir, _ = built
-        generated = {builder.BASE_BRANCH} | {s.branch for s in builder.SCENARIOS}
+    # MySQL manifests run against the MySQL app's repository; every other
+    # manifest runs against shop-api's.
 
+    def test_every_manifest_target_ref_is_a_generated_branch(self, built: tuple[Path, Path]) -> None:
         manifests = sorted(MANIFEST_DIR.glob("*.yaml"))
         assert manifests, f"no manifests found in {MANIFEST_DIR}"
         for path in manifests:
+            scenarios = builder.MYSQL_SCENARIOS if _is_mysql(path) else builder.SCENARIOS
+            generated = {builder.BASE_BRANCH} | {s.branch for s in scenarios}
             manifest = load_manifest(path)
             assert manifest.compare.base_ref in generated, path.name
             assert manifest.compare.target_ref in generated, path.name
 
     def test_every_manifest_points_at_the_generated_repository(self) -> None:
         for path in sorted(MANIFEST_DIR.glob("*.yaml")):
-            manifest = load_manifest(path)
-            assert manifest.app_dir == builder.DEFAULT_REPO_DIR.resolve(), path.name
+            expected = builder.DEFAULT_MYSQL_REPO_DIR if _is_mysql(path) else builder.DEFAULT_REPO_DIR
+            assert load_manifest(path).app_dir == expected.resolve(), path.name
 
-    def test_observed_tables_all_exist_in_the_seed(self, built: tuple[Path, Path]) -> None:
+    def test_there_is_a_mysql_manifest(self) -> None:
+        assert any(_is_mysql(path) for path in MANIFEST_DIR.glob("*.yaml"))
+
+    def test_observed_tables_all_exist_in_the_seed(self, built: tuple[Path, Path], built_mysql: Path) -> None:
         repo_dir, _ = built
-        seed_sql = (repo_dir / "seed.sql").read_text().lower()
+        seeds = {
+            False: (repo_dir / "seed.sql").read_text().lower(),
+            True: (built_mysql / "seed.sql").read_text().lower(),
+        }
         for path in sorted(MANIFEST_DIR.glob("*.yaml")):
             manifest = load_manifest(path)
             if manifest.database is None:
                 continue
+            seed_sql = seeds[_is_mysql(path)]
             for table in manifest.database.observe_tables:
                 assert f"create table if not exists {table}" in seed_sql, f"{path.name}: {table}"

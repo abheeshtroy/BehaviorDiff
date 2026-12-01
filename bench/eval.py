@@ -7,7 +7,7 @@ containers, a real database and the real comparator — matches the findings it
 got against the ones the spec expects, and reports precision and recall over
 the whole set.
 
-    python bench/eval.py             # all 17 cases
+    python bench/eval.py             # all 18 cases
     python bench/eval.py --case 7    # one case, by its number in the spec
 
 A finding is matched to an expected entry when they agree on the observation
@@ -28,7 +28,7 @@ honest, since a tool that reports a difference for a renamed variable is one
 nobody will keep reading.
 
 Every case runs the full pipeline, which persists its run to the dashboard
-store like any other run — a benchmark pass leaves 17 runs behind there.
+store like any other run — a benchmark pass leaves 18 runs behind there.
 
 Docker must be running, and the demo repository is rebuilt from
 demo/shop-api plus demo/variants before the first case so the refs the
@@ -319,7 +319,7 @@ def require_docker() -> None:
 
 
 def rebuild_demo_repo() -> None:
-    """Regenerate demo/.demo-repo so the refs the manifests name are current."""
+    """Regenerate demo/.demo-repo and demo/.demo-repo-mysql so the refs the manifests name are current."""
     path = PROJECT_ROOT / "demo" / "build_demo_repo.py"
     spec = importlib.util.spec_from_file_location("build_demo_repo", path)
     if spec is None or spec.loader is None:
@@ -332,6 +332,7 @@ def rebuild_demo_repo() -> None:
 
     try:
         module.build(module.DEFAULT_REPO_DIR, module.DEFAULT_BUILD_DIR)
+        module.build_mysql(module.DEFAULT_MYSQL_REPO_DIR)
     except module.DemoRepoError as exc:
         raise BenchError(f"could not build the demo repository: {exc}") from exc
 

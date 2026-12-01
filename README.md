@@ -35,7 +35,7 @@ Manifest parser (engine/manifest.py)
     ▼
 Orchestrator (engine/orchestrator.py)
     │  Docker lifecycle: build images, start containers,
-    │  separate Postgres per version, wait for healthchecks
+    │  separate database (Postgres or MySQL) per version, wait for healthchecks
     ▼
 Runner (engine/runner.py)
     │  Execute workflows against both versions in lockstep
@@ -43,7 +43,8 @@ Runner (engine/runner.py)
     ▼
 Observers (engine/observers/)
     │  http.py:     request/response comparison
-    │  postgres.py: before/after snapshots, delta-of-deltas diffing
+    │  datastore.py: shared snapshot model, delta-of-deltas diffing
+    │  postgres.py / mysql.py: per-engine snapshot (keys + rows)
     │  proxy.py:    outbound call recording and mock responses
     ▼
 Normalizer (engine/normalizer.py)
@@ -87,8 +88,8 @@ run a comparison, you need a manifest, two reachable Git refs for the app, and
 at least one workflow made of ordered HTTP request steps. Docker must be
 installed, running, and allowed to build images and start containers.
 
-Postgres observation and outbound-service mocking are optional manifest
-features. An `ANTHROPIC_API_KEY` is only needed for `--init` and other
+Database observation (Postgres or MySQL) and outbound-service mocking are
+optional manifest features. An `ANTHROPIC_API_KEY` is only needed for `--init` and other
 AI-assisted features; deterministic comparisons do not require it.
 
 ### 1. Generate a manifest
@@ -272,7 +273,7 @@ workflows:
 directory relative to the manifest (default `.`); `compare.base_ref` and
 `compare.target_ref` are Git refs. Each workflow has ordered HTTP steps, with
 optional JSON bodies and captures. Optional `database` config observes
-Postgres tables, `outbound` config mocks external HTTP services, and
+Postgres or MySQL tables (`database.type: postgres | mysql`), `outbound` config mocks external HTTP services, and
 `normalize` suppresses measured nondeterminism. Unknown keys are rejected.
 Capture selectors must name a response-body field, such as `$.cart_id`; whole-response
 selectors `$` and `$.` are not supported.
@@ -350,6 +351,32 @@ their payment calls go through the proxy and are diffed. The three scenario
 manifests leave `PAYMENT_URL` unset, so they use the in-process stub and rely on
 `payment_calls`.
 
+### Datastores: Postgres and MySQL
+
+The database surface is engine-neutral. Findings on it have category
+`database`, and each one records the engine it came from in `database_type`
+(`postgres` or `mysql`), which is what the dashboard and report badge it with.
+Set `database.type` in the manifest. The orchestrator starts `postgres:16-alpine`
+or `mysql:8.4` per version accordingly, seeds it from `database.seed`, and
+publishes its port on 127.0.0.1 only. The app gets `DATABASE_URL` plus the
+engine's usual variables (`PG*` for Postgres, `MYSQL_*` for MySQL). A MySQL
+seed file runs as one multi-statement query, so client-side commands such as
+`DELIMITER` are not supported.
+
+How far MySQL support goes, stated plainly: the engine supports it end to end
+(container, seeding, primary-key discovery scoped to the connected database,
+row snapshots, and the same diffing Postgres uses). It is exercised by unit
+tests, an opt-in integration test (`BEHAVIORDIFF_INTEGRATION=1 pytest
+tests/test_integration_mysql.py`), and one demo scenario: `demo/stock-api-mysql`
+with benchmark case 18 (`bench18-mysql-skip-stock-decrement`), where an order
+stops reserving its stock and only the MySQL row diff shows it. It has not been
+validated against real-world MySQL applications, large schemas, or MySQL
+versions other than 8.4. The other seventeen benchmark cases run on Postgres.
+
+Runs stored before the surface was renamed (category `postgres`,
+`postgres_suppressed`, `observing_postgres`) are translated to the new names
+when they are loaded, so the dashboard still shows them.
+
 ## Web dashboard
 
 Build the frontend once, then serve it from the API:
@@ -421,9 +448,9 @@ manifest is one of the demo ones, and otherwise just doesn't draw those views.
 
 ## Key design decisions
 
-**Manifest-driven.** The engine knows nothing about any specific app. Everything comes from the manifest — start command, healthcheck, database seed, tables to observe, outbound services, workflows. Anything in Docker that speaks HTTP and uses Postgres works.
+**Manifest-driven.** The engine knows nothing about any specific app. Everything comes from the manifest — start command, healthcheck, database seed, tables to observe, outbound services, workflows. Anything in Docker that speaks HTTP and uses Postgres or MySQL works.
 
-**Separate Postgres per version.** Each version gets its own database instance, seeded identically. The engine compares mutation deltas (what each version changed) rather than raw state, so writes from one version never pollute the other's observations.
+**Separate database per version.** Each version gets its own database instance, seeded identically. The engine compares mutation deltas (what each version changed) rather than raw state, so writes from one version never pollute the other's observations.
 
 **Dual-track variable capture.** When a workflow step captures a value (like `cart_id`), each version captures its own. The base version's cart ID is used for base's subsequent requests, the target's for target's. The normalizer's UUID remapping handles comparison.
 
@@ -466,7 +493,9 @@ engine/
   comparator.py        # Unified diff → structured findings
   observers/
     http.py            # HTTP response observation and diffing
-    postgres.py        # DB snapshot, row-level diff, delta-of-deltas
+    datastore.py       # Shared Snapshot/DBDiff models, row-level diff, delta-of-deltas
+    postgres.py        # Postgres snapshot: primary keys + rows
+    mysql.py           # MySQL snapshot: primary keys + rows
     proxy.py           # Outbound call recording
 
 ai/
@@ -486,7 +515,8 @@ web/
     src/lib/           # Event → view-model logic, unit-tested apart from React
 
 demo/
-  shop-api/            # FastAPI demo app with 3 seeded bug scenarios
+  shop-api/            # FastAPI + Postgres demo app with 3 seeded bug scenarios
+  stock-api-mysql/     # Minimal FastAPI + MySQL app for the MySQL benchmark case
   manifests/           # Hand-written manifests for each scenario
   docker-compose.yaml  # Two app versions + two Postgres + payment mock
 
@@ -498,7 +528,7 @@ tests/                 # 340+ Python tests, all passing
 - Python 3.12+, type hints everywhere
 - Pydantic for all data models (`extra="forbid"` to catch typos)
 - Docker SDK for Python (not subprocess)
-- httpx for HTTP, psycopg for Postgres
+- httpx for HTTP, psycopg for Postgres, PyMySQL for MySQL
 - structlog for structured logging
 - Anthropic API (Claude Sonnet 4.6) for AI features
 - FastAPI + SQLite for the web API and run storage
@@ -511,6 +541,8 @@ Core engine, web dashboard, benchmark harness, public demo deployment, Python
 packaging, and CI validation are complete.
 
 Current status and planned improvements:
+
+- [x] Pluggable SQL datastores: Postgres and MySQL (MySQL proven on one demo scenario; see [Datastores](#datastores-postgres-and-mysql))
 
 - [x] Product demo video (49 seconds)
 - [x] GitHub Action for automated PR comparison

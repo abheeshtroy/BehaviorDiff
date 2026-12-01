@@ -1,6 +1,7 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Fourteen seeded regressions and three controls. Each case names a manifest,
+# Fifteen seeded regressions and three controls — fourteen regressions on the
+# Postgres-backed shop-api, one on the MySQL-backed stock-api. Each case names a manifest,
 # a human label, and the findings the engine is expected to produce. Manifest
 # paths are relative to the repository root. Run it with:
 #
@@ -146,3 +147,12 @@ cases:
   - manifest: demo/manifests/bench17-reorder-imports.yaml
     label: "Control: the imports are reordered, nothing else"
     expected: []
+
+  # -- Database surface (MySQL) -------------------------------------------
+
+  - manifest: demo/manifests/bench18-mysql-skip-stock-decrement.yaml
+    label: "MySQL: placing an order no longer reserves its stock"
+    expected:
+      - surface: database
+        database_type: mysql
+        type: row_modified   # base took 2 off inventory.on_hand, target took none
