@@ -67,7 +67,7 @@ def test_findings_are_grouped_in_fixed_surface_order():
     report = render_report(_payload(findings=[
         {"category": "outbound", "summary": "Target notified billing", "severity": "added", "evidence_target": {"url": "/billing"}},
         {"category": "latency", "summary": "Response took longer", "severity": "changed", "evidence_base": {"ms": 12}, "evidence_target": {"ms": 30}},
-        {"category": "postgres", "summary": "row modified in invoices", "severity": "changed", "evidence_base": {"state": "open"}, "evidence_target": {"state": "paid"}},
+        {"category": "database", "summary": "row modified in invoices", "severity": "changed", "evidence_base": {"state": "open"}, "evidence_target": {"state": "paid"}},
         {"category": "http", "summary": "GET /health changed", "severity": "changed", "evidence_base": {"status": 200}, "evidence_target": {"status": 500}},
         {"category": "custom", "summary": "custom surface changed", "severity": "changed", "evidence_base": {"x": 1}, "evidence_target": {"x": 2}},
     ]))
@@ -80,7 +80,7 @@ def test_findings_are_grouped_in_fixed_surface_order():
 def test_target_only_and_base_only_evidence_keep_base_target_columns():
     report = render_report(_payload(findings=[
         {"category": "outbound", "summary": "Target called payment provider", "severity": "added", "evidence_target": {"url": "https://payments.test/charge?token=secret"}},
-        {"category": "postgres", "summary": "Target removed legacy row", "severity": "removed", "evidence_base": {"id": 1}},
+        {"category": "database", "summary": "Target removed legacy row", "severity": "removed", "evidence_base": {"id": 1}},
     ]))
 
     assert "only on target" in report and "only on base" in report

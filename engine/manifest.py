@@ -57,8 +57,14 @@ class AppConfig(StrictModel):
         return value
 
 
+# Every SQL datastore the engine can stand up and observe. Adding one means a
+# value here, an observer (engine/observers/), and an orchestrator dispatch
+# entry — see CONTRIBUTING.md.
+DatabaseType = Literal["postgres", "mysql"]
+
+
 class DatabaseConfig(StrictModel):
-    type: Literal["postgres", "mysql"]
+    type: DatabaseType
     seed: str
     observe_tables: list[str] = Field(min_length=1)
 

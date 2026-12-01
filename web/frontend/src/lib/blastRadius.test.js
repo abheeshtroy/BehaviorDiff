@@ -14,7 +14,7 @@ describe("columnFor", () => {
     ["http_status", "HTTP"],
     ["http_body", "HTTP"],
     ["http_headers", "HTTP"],
-    ["postgres", "Postgres"],
+    ["database", "Database"],
     ["outbound", "Outbound"],
   ])("maps %s to %s", (category, column) => {
     expect(columnFor(finding(category))).toBe(column);
@@ -29,7 +29,7 @@ describe("buildGrid", () => {
   it("shows the three observed surfaces even when nothing landed on them", () => {
     const grid = buildGrid([finding("http", "checkout")]);
     expect(grid.columns).toEqual(BASE_COLUMNS);
-    expect(grid.countAt("checkout", "Postgres")).toBe(0);
+    expect(grid.countAt("checkout", "Database")).toBe(0);
     expect(grid.countAt("checkout", "Outbound")).toBe(0);
   });
 
@@ -53,21 +53,21 @@ describe("buildGrid", () => {
     expect(grid.countAt("refund", "HTTP")).toBe(1);
     expect(grid.countAt("refund", "Outbound")).toBe(1);
     expect(grid.columnTotal("HTTP")).toBe(3);
-    expect(grid.columnTotal("Postgres")).toBe(0);
+    expect(grid.columnTotal("Database")).toBe(0);
   });
 
   it("collects findings with no workflow in one run-level row, last", () => {
     const grid = buildGrid([
-      finding("postgres"),
+      finding("database"),
       finding("http", "checkout"),
       finding("outbound"),
     ]);
 
     expect(grid.rows).toEqual(["checkout", RUN_LEVEL]);
-    expect(grid.countAt(RUN_LEVEL, "Postgres")).toBe(1);
+    expect(grid.countAt(RUN_LEVEL, "Database")).toBe(1);
     expect(grid.countAt(RUN_LEVEL, "Outbound")).toBe(1);
     // Not attributed to the one workflow that happened to be named.
-    expect(grid.countAt("checkout", "Postgres")).toBe(0);
+    expect(grid.countAt("checkout", "Database")).toBe(0);
   });
 
   it("appends an unrecognised category as its own column, in the order first seen", () => {
@@ -83,7 +83,7 @@ describe("buildGrid", () => {
   });
 
   it("counts the cells that came out identical", () => {
-    const grid = buildGrid([finding("http", "checkout"), finding("postgres", "checkout")]);
+    const grid = buildGrid([finding("http", "checkout"), finding("database", "checkout")]);
 
     // One row, three columns; two carried a difference.
     expect(grid.cellCount).toBe(3);
@@ -91,7 +91,7 @@ describe("buildGrid", () => {
   });
 
   it("does not count the run-level row as an affected workflow", () => {
-    const grid = buildGrid([finding("http", "checkout"), finding("postgres")]);
+    const grid = buildGrid([finding("http", "checkout"), finding("database")]);
     expect(grid.rows).toHaveLength(2);
     expect(grid.affectedWorkflows).toBe(1);
   });

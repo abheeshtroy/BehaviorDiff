@@ -15,14 +15,14 @@ const event = (stage, offsetMs, data = null) => ({
 const twoWorkflowRun = () => [
   event("environments_starting", 0, { direct: false }),
   event("environments_ready", 1800, { base_url: "http://a", target_url: "http://b" }),
-  event("observing_postgres", 2000, { phase: "before" }),
+  event("observing_database", 2000, { phase: "before" }),
   event("workflow_started", 2040, { name: "checkout", index: 0, total: 2 }),
   event("workflow_completed", 2440, { name: "checkout", index: 0, total: 2 }),
   event("workflow_started", 2500, { name: "refund", index: 1, total: 2 }),
   event("workflow_completed", 3700, { name: "refund", index: 1, total: 2 }),
   event("workflows_complete", 3720, { count: 2 }),
   event("observing_http", 3800),
-  event("observing_postgres", 3900, { phase: "after" }),
+  event("observing_database", 3900, { phase: "after" }),
   event("comparing", 4000),
   event("classifying", 4200, { findings: 1 }),
   event("persisting", 4300),
@@ -76,13 +76,13 @@ describe("buildSequence", () => {
     const rows = buildSequence(twoWorkflowRun(), []);
 
     expect(rows.map((r) => r.stage)).toEqual([
-      "observing_postgres",
+      "observing_database",
       "workflow_started",
       "workflow_completed",
       "workflow_started",
       "workflow_completed",
       "observing_http",
-      "observing_postgres",
+      "observing_database",
       "comparing",
       "classifying",
       "done",
@@ -108,6 +108,15 @@ describe("buildSequence", () => {
     );
 
     expect(rows.map((r) => r.elapsed)).toEqual(["0ms", "+40ms"]);
+  });
+
+  it("names the database engine on a snapshot row when the event carries it", () => {
+    const rows = buildSequence(
+      [event("observing_database", 0, { phase: "after", database_type: "mysql" })],
+      [],
+    );
+
+    expect(rows[0].label).toBe("MySQL snapshot (after)");
   });
 
   it("labels each kind of row readably", () => {
@@ -148,8 +157,8 @@ describe("buildSequence", () => {
   });
 
   it("lands findings with no workflow on the closing DB snapshot", () => {
-    const rows = buildSequence(twoWorkflowRun(), [finding("postgres"), finding("postgres")]);
-    const snapshots = rows.filter((r) => r.stage === "observing_postgres");
+    const rows = buildSequence(twoWorkflowRun(), [finding("database"), finding("database")]);
+    const snapshots = rows.filter((r) => r.stage === "observing_database");
 
     // Before the workflows ran, nothing had diverged yet.
     expect(snapshots[0].status).toBe("match");
@@ -168,7 +177,7 @@ describe("buildSequence", () => {
   });
 
   it("leaves the engine's own stages neutral even when the run diverged", () => {
-    const rows = buildSequence(twoWorkflowRun(), [finding("http", "checkout"), finding("postgres")]);
+    const rows = buildSequence(twoWorkflowRun(), [finding("http", "checkout"), finding("database")]);
 
     for (const stage of ["comparing", "classifying", "done"]) {
       const row = rows.find((r) => r.stage === stage);
@@ -182,14 +191,14 @@ describe("buildSequence", () => {
 
     expect(rows.find((r) => r.label === "Completed: checkout").icon).toBe("⟐");
     expect(rows.find((r) => r.label === "Completed: refund").icon).toBe("→");
-    expect(rows.find((r) => r.stage === "observing_postgres").icon).toBe("◆");
+    expect(rows.find((r) => r.stage === "observing_database").icon).toBe("◆");
     expect(rows.find((r) => r.stage === "done").icon).toBe("⊙");
   });
 });
 
 describe("unattributedCount", () => {
   it("is zero when every finding found a row", () => {
-    const findings = [finding("http", "checkout"), finding("postgres")];
+    const findings = [finding("http", "checkout"), finding("database")];
     expect(unattributedCount(buildSequence(twoWorkflowRun(), findings), findings)).toBe(0);
   });
 
@@ -204,7 +213,7 @@ describe("unattributedCount", () => {
       event("workflow_completed", 40, { name: "checkout" }),
       event("done", 80),
     ];
-    const findings = [finding("postgres"), finding("outbound")];
+    const findings = [finding("database"), finding("outbound")];
 
     expect(unattributedCount(buildSequence(events, findings), findings)).toBe(2);
   });

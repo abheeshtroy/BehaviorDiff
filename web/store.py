@@ -103,7 +103,7 @@ def save_run(
                 now,
                 meta.get("duration_seconds"),
                 len(findings),
-                noise.get("http_suppressed", 0) + noise.get("postgres_suppressed", 0),
+                noise.get("http_suppressed", 0) + noise.get("database_suppressed", 0),
                 meta.get("total_workflows", 0),
                 meta.get("total_steps", 0),
                 json.dumps(result),

@@ -4,13 +4,13 @@ import { changeIntent, findingKey, humanizeFinding, runHeadline } from "./findin
 const MANIFEST = "demo/manifests/scenario1-checkout-validation.yaml";
 
 describe("findingKey", () => {
-  it("keys a postgres row change by its table", () => {
-    expect(findingKey({ category: "postgres", severity: "added", summary: "row inserted into payment_calls" }))
-      .toBe("postgres:added:payment_calls");
-    expect(findingKey({ category: "postgres", severity: "removed", summary: "row deleted from carts" }))
-      .toBe("postgres:removed:carts");
-    expect(findingKey({ category: "postgres", severity: "changed", summary: "row modified in carts (pk=1)" }))
-      .toBe("postgres:changed:carts");
+  it("keys a database row change by its table", () => {
+    expect(findingKey({ category: "database", severity: "added", summary: "row inserted into payment_calls" }))
+      .toBe("database:added:payment_calls");
+    expect(findingKey({ category: "database", severity: "removed", summary: "row deleted from carts" }))
+      .toBe("database:removed:carts");
+    expect(findingKey({ category: "database", severity: "changed", summary: "row modified in carts (pk=1)" }))
+      .toBe("database:changed:carts");
   });
 
   it("keys an http difference by method and path", () => {
@@ -41,13 +41,13 @@ describe("findingKey", () => {
 describe("humanizeFinding", () => {
   // These four are the exact summaries a real run of scenario 1 produces.
   it("rewrites the payment_calls insert a real run actually emits", () => {
-    const finding = { category: "postgres", severity: "added", summary: "row inserted into payment_calls" };
+    const finding = { category: "database", severity: "added", summary: "row inserted into payment_calls" };
     expect(humanizeFinding(finding, MANIFEST)).toBe("Card charged on a rejected order");
   });
 
   it("distinguishes the two carts rows by severity", () => {
-    const added = { category: "postgres", severity: "added", summary: "row inserted into carts" };
-    const removed = { category: "postgres", severity: "removed", summary: "row deleted from carts" };
+    const added = { category: "database", severity: "added", summary: "row inserted into carts" };
+    const removed = { category: "database", severity: "removed", summary: "row deleted from carts" };
     expect(humanizeFinding(added, MANIFEST)).toBe("Cart stored with its discount cleared");
     expect(humanizeFinding(removed, MANIFEST)).toBe("The discounted cart no longer exists");
   });
@@ -62,8 +62,8 @@ describe("humanizeFinding", () => {
       .toBe("Checkout rejects the bad address with a 400 instead of failing with a 500");
   });
 
-  it("rewrites a raw postgres summary using the scripted scenario", () => {
-    const finding = { category: "postgres", severity: "changed", summary: "row modified in carts (pk=1)" };
+  it("rewrites a raw database summary using the scripted scenario", () => {
+    const finding = { category: "database", severity: "changed", summary: "row modified in carts (pk=1)" };
     expect(humanizeFinding(finding, MANIFEST)).toBe("Discount silently cleared");
   });
 
@@ -77,13 +77,13 @@ describe("humanizeFinding", () => {
   });
 
   it("matches on an absolute manifest path, not just the relative one", () => {
-    const finding = { category: "postgres", severity: "changed", summary: "row modified in carts (pk=1)" };
+    const finding = { category: "database", severity: "changed", summary: "row modified in carts (pk=1)" };
     const absolute = "/srv/behaviordiff/demo/manifests/scenario1-checkout-validation.yaml";
     expect(humanizeFinding(finding, absolute)).toBe("Discount silently cleared");
   });
 
   it("returns null for a manifest with no scripted scenario", () => {
-    const finding = { category: "postgres", severity: "added", summary: "row inserted into orders" };
+    const finding = { category: "database", severity: "added", summary: "row inserted into orders" };
     expect(humanizeFinding(finding, "demo/manifests/some-other-app.yaml")).toBeNull();
   });
 
@@ -94,7 +94,7 @@ describe("humanizeFinding", () => {
 
   it("returns null rather than guessing when the raw summary already matches", () => {
     const finding = {
-      category: "postgres",
+      category: "database",
       severity: "changed",
       summary: "Discount silently cleared",
     };

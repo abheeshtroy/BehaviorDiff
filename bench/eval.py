@@ -11,8 +11,8 @@ the whole set.
     python bench/eval.py --case 7    # one case, by its number in the spec
 
 A finding is matched to an expected entry when they agree on the observation
-surface (http, postgres, outbound) and the entry's shape is one the finding
-has. Matching is one-to-one: a finding matches at most one entry and an entry
+surface (http, database, outbound) and the entry's shape is one the finding
+has — and, when the entry names a database_type, on the database engine too. Matching is one-to-one: a finding matches at most one entry and an entry
 is matched by at most one finding, so counts matter and a doubled finding
 scores as a false positive. From there:
 
@@ -60,7 +60,9 @@ import yaml  # noqa: E402
 from docker.errors import APIError, DockerException  # noqa: E402
 
 from engine.comparator import ComparisonResult, Finding  # noqa: E402
-from engine.manifest import ManifestError, load_manifest  # noqa: E402
+from typing import get_args  # noqa: E402
+
+from engine.manifest import DatabaseType, ManifestError, load_manifest  # noqa: E402
 from engine.pipeline import run_pipeline  # noqa: E402
 
 DEFAULT_SPEC = BENCH_DIR / "spec.yaml"
@@ -70,7 +72,7 @@ DEFAULT_SPEC = BENCH_DIR / "spec.yaml"
 # recall — so loading rejects it.
 SHAPES_BY_SURFACE: dict[str, set[str]] = {
     "http": {"status_change", "body_change", "header_change"},
-    "postgres": {"row_inserted", "row_deleted", "row_modified"},
+    "database": {"row_inserted", "row_deleted", "row_modified"},
     "outbound": {"call_only_in_base", "call_only_in_target", "call_body_differs"},
 }
 
@@ -93,9 +95,21 @@ class ExpectedFinding:
     surface: str
     type: str
     note: str | None = None
+    # Database entries only: the engine the finding must be labeled with.
+    database_type: str | None = None
 
     def __str__(self) -> str:
-        return f"{self.surface}/{self.type}"
+        engine = f"[{self.database_type}]" if self.database_type else ""
+        return f"{self.surface}{engine}/{self.type}"
+
+    def fits(self, finding: Finding) -> bool:
+        """Same surface, same engine when one is named, and a shape the finding has."""
+        if finding.category != self.surface:
+            return False
+        if self.database_type is not None and finding.database_type != self.database_type:
+            return False
+        wanted = {self.type} | SHAPE_ALIASES.get(self.type, set())
+        return bool(wanted & finding_shapes(finding))
 
 
 @dataclass(frozen=True)
@@ -186,7 +200,7 @@ def _parse_expected(item: Any, where: str, position: int) -> ExpectedFinding:
     if not isinstance(item, dict):
         raise BenchError(f"{at}: expected a mapping, got {type(item).__name__}")
 
-    unknown = set(item) - {"surface", "type", "note"}
+    unknown = set(item) - {"surface", "type", "note", "database_type"}
     if unknown:
         raise BenchError(f"{at}: unknown key(s) {sorted(unknown)}")
 
@@ -203,7 +217,16 @@ def _parse_expected(item: Any, where: str, position: int) -> ExpectedFinding:
     note = item.get("note")
     if note is not None and not isinstance(note, str):
         raise BenchError(f"{at}: 'note' must be a string")
-    return ExpectedFinding(surface=surface, type=shape, note=note)
+
+    database_type = item.get("database_type")
+    if database_type is not None:
+        if surface != "database":
+            raise BenchError(f"{at}: 'database_type' only applies to surface 'database'")
+        if database_type not in get_args(DatabaseType):
+            raise BenchError(
+                f"{at}: 'database_type' must be one of {list(get_args(DatabaseType))}, got {database_type!r}"
+            )
+    return ExpectedFinding(surface=surface, type=shape, note=note, database_type=database_type)
 
 
 # -- scoring ----------------------------------------------------------------
@@ -212,7 +235,7 @@ def _parse_expected(item: Any, where: str, position: int) -> ExpectedFinding:
 def finding_shapes(finding: Finding) -> set[str]:
     """The shapes one finding has, as the spec names them.
 
-    Postgres and outbound shapes come from the finding's own fields. HTTP is
+    Database and outbound shapes come from the finding's own fields. HTTP is
     the one surface where a single finding can be several things at once — a
     status change usually moves the body with it — and the only record of
     which of those the comparator decided on (after normalization suppressed
@@ -225,7 +248,7 @@ def finding_shapes(finding: Finding) -> set[str]:
     "unrecognized", which matches no expected entry and so shows up as a false
     positive rather than being quietly dropped.
     """
-    if finding.category == "postgres":
+    if finding.category == "database":
         return {
             "added": {"row_inserted"},
             "removed": {"row_deleted"},
@@ -269,15 +292,7 @@ def score(case: Case, findings: list[Finding]) -> tuple[
     missing: list[ExpectedFinding] = []
 
     for expectation in case.expected:
-        wanted = {expectation.type} | SHAPE_ALIASES.get(expectation.type, set())
-        hit = next(
-            (
-                finding
-                for finding in unclaimed
-                if finding.category == expectation.surface and wanted & finding_shapes(finding)
-            ),
-            None,
-        )
+        hit = next((finding for finding in unclaimed if expectation.fits(finding)), None)
         if hit is None:
             missing.append(expectation)
         else:

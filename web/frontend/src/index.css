@@ -421,7 +421,7 @@ a { color: inherit; text-decoration: none; }
 .finding-card:hover { border-color: var(--border-strong); }
 .finding-accent { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; }
 .accent-http { background: var(--blue); }
-.accent-postgres { background: var(--purple); }
+.accent-database { background: var(--purple); }
 .accent-outbound { background: var(--orange); }
 .accent-latency { background: var(--amber); }
 .finding-body { padding: 14px 18px 14px 22px; }

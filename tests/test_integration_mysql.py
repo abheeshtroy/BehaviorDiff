@@ -79,15 +79,17 @@ def test_mysql_manifest_runs_end_to_end_and_surfaces_the_seeded_mutation(tmp_pat
         events = list(run_pipeline(load_manifest(manifest_path), manifest_path=manifest_path))
 
     stages = [event.stage for event in events]
-    assert "postgres_observation_skipped" not in stages, stages
-    assert stages.count("observing_postgres") == 2, stages
+    assert "database_observation_skipped" not in stages, stages
+    assert stages.count("observing_database") == 2, stages
     done = events[-1]
     assert done.stage == "done", f"run did not finish: {done.stage}: {done.message}"
     result = done.data["models"]["result"]
     assert isinstance(result, ComparisonResult)
 
     [finding] = result.findings
-    assert finding.category == "postgres"  # the database surface's category name
+    assert finding.category == "database"
+    assert finding.database_type == "mysql"
+    assert result.metadata.database_type == "mysql"
     assert finding.severity == "changed"
     assert "orders" in finding.summary
     assert finding.evidence_base["status"] == "confirmed"

@@ -22,7 +22,7 @@ describe("phaseStates", () => {
   });
 
   it("groups every observing stage into the single compare phase", () => {
-    const events = [ev("observing_http"), ev("observing_postgres"), ev("comparing")];
+    const events = [ev("observing_http"), ev("observing_database"), ev("comparing")];
     // Reaching compare implies build and run finished, even though this
     // stream never showed them — the pipeline cannot observe before it runs.
     expect(statesOf(events)).toEqual(["done", "done", "active", "pending"]);

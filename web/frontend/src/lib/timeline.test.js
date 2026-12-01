@@ -17,11 +17,11 @@ const event = (stage, offsetMs, data = null) => ({
 const run = () => [
   event("environments_starting", 0, { direct: false }),
   event("environments_ready", 1800, { base_url: "http://a", target_url: "http://b" }),
-  event("observing_postgres", 2000, { phase: "before" }),
+  event("observing_database", 2000, { phase: "before" }),
   event("workflow_started", 2040, { name: "checkout", index: 0, total: 1 }),
   event("workflow_completed", 2440, { name: "checkout", index: 0, total: 1 }),
   event("observing_http", 2600),
-  event("observing_postgres", 2700, { phase: "after" }),
+  event("observing_database", 2700, { phase: "after" }),
   event("comparing", 2800),
   event("done", 3000),
 ];
@@ -154,11 +154,11 @@ describe("buildTimeline", () => {
     const { marks } = buildTimeline(run(), []);
 
     expect(marks.map((m) => m.stage)).toEqual([
-      "observing_postgres",
+      "observing_database",
       "workflow_started",
       "workflow_completed",
       "observing_http",
-      "observing_postgres",
+      "observing_database",
       "comparing",
       "done",
     ]);

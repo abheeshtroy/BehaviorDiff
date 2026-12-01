@@ -65,8 +65,8 @@ def _handles(*, with_dsns: bool = False) -> RunHandles:
     return RunHandles(
         base_url=BASE_URL,
         target_url=TARGET_URL,
-        base_postgres_dsn=BASE_DSN if with_dsns else None,
-        target_postgres_dsn=TARGET_DSN if with_dsns else None,
+        base_database_dsn=BASE_DSN if with_dsns else None,
+        target_database_dsn=TARGET_DSN if with_dsns else None,
     )
 
 
@@ -220,21 +220,21 @@ def test_postgres_is_observed_before_and_after_the_workflows(patched: _Patched) 
     assert _stages(events) == [
         "environments_starting",
         "environments_ready",
-        "observing_postgres",
+        "observing_database",
         "workflow_started",
         "workflow_completed",
         "workflows_complete",
         "observing_http",
-        "observing_postgres",
+        "observing_database",
         "comparing",
         "persisting",
         "done",
     ]
-    phases = [e.data["phase"] for e in events if e.stage == "observing_postgres"]
+    phases = [e.data["phase"] for e in events if e.stage == "observing_database"]
     assert phases == ["before", "after"]
     # One snapshot per version per phase, and the deltas are what gets compared.
     assert observer_class.return_value.snapshot.call_count == 4
-    assert patched.compare.call_args.kwargs["postgres_diff"] is observer_class.compare_deltas.return_value
+    assert patched.compare.call_args.kwargs["database_diff"] is observer_class.compare_deltas.return_value
 
 
 def test_a_mysql_manifest_is_observed_by_the_mysql_observer(patched: _Patched) -> None:
@@ -254,22 +254,23 @@ def test_a_mysql_manifest_is_observed_by_the_mysql_observer(patched: _Patched) -
     mysql_class.assert_any_call(BASE_DSN)
     mysql_class.assert_any_call(TARGET_DSN)
     postgres_class.assert_not_called()
-    assert patched.compare.call_args.kwargs["postgres_diff"] is mysql_class.compare_deltas.return_value
+    assert patched.compare.call_args.kwargs["database_diff"] is mysql_class.compare_deltas.return_value
+    assert patched.compare.call_args.kwargs["database_type"] == "mysql"
 
 
 def test_postgres_observation_is_skipped_without_dsns(patched: _Patched) -> None:
     events = list(run_pipeline(_manifest(with_database=True)))
 
-    skipped = _only(events, "postgres_observation_skipped")
+    skipped = _only(events, "database_observation_skipped")
     assert skipped.data["reason"] == "a dsn is missing for one or both versions"
-    assert "observing_postgres" not in _stages(events)
-    assert patched.compare.call_args.kwargs["postgres_diff"] is None
+    assert "observing_database" not in _stages(events)
+    assert patched.compare.call_args.kwargs["database_diff"] is None
 
 
 def test_a_manifest_without_a_database_reports_nothing_skipped(patched: _Patched) -> None:
     events = list(run_pipeline(_manifest()))
 
-    assert "postgres_observation_skipped" not in _stages(events)
+    assert "database_observation_skipped" not in _stages(events)
 
 
 # -- outbound calls ----------------------------------------------------------
@@ -647,12 +648,12 @@ def test_direct_mode_passes_the_given_dsns_through(patched: _Patched) -> None:
                 _manifest(with_database=True),
                 base_url=BASE_URL,
                 target_url=TARGET_URL,
-                base_pg_dsn=BASE_DSN,
-                target_pg_dsn=TARGET_DSN,
+                base_db_dsn=BASE_DSN,
+                target_db_dsn=TARGET_DSN,
             )
         )
 
-    assert "postgres_observation_skipped" not in _stages(events)
+    assert "database_observation_skipped" not in _stages(events)
     assert [call.args[0] for call in observer_class.call_args_list] == [
         BASE_DSN,
         TARGET_DSN,
@@ -666,7 +667,7 @@ def test_direct_mode_without_dsns_skips_database_observation(patched: _Patched) 
         run_pipeline(_manifest(with_database=True), base_url=BASE_URL, target_url=TARGET_URL)
     )
 
-    assert "postgres_observation_skipped" in _stages(events)
+    assert "database_observation_skipped" in _stages(events)
     assert _stages(events)[-1] == "done"
 
 

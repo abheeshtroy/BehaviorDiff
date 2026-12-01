@@ -22,7 +22,7 @@ from typing import Any, Literal
 import structlog
 from pydantic import BaseModel, Field
 
-from engine.manifest import NormalizeConfig
+from engine.manifest import DatabaseType, NormalizeConfig
 from engine.normalizer import Normalizer, is_ignored_field
 from engine.observers.http import HttpDiff
 from engine.observers.datastore import DBDiff, RowChange
@@ -30,7 +30,10 @@ from engine.observers.proxy import OutboundCall, OutboundCallDiff
 
 log = structlog.get_logger(__name__)
 
-FindingCategory = Literal["http", "postgres", "outbound", "latency"]
+# "database" is the surface, whatever engine backs it; which one is recorded
+# separately, in Finding.database_type, so the category stays stable as more
+# datastores are added.
+FindingCategory = Literal["http", "database", "outbound", "latency"]
 FindingSeverity = Literal["changed", "added", "removed"]
 
 
@@ -44,23 +47,27 @@ class Finding(BaseModel):
     evidence_base: Any = None
     evidence_target: Any = None
     severity: FindingSeverity
+    # Set on database findings only: the concrete engine the rows came from.
+    database_type: DatabaseType | None = None
 
 
 class NoiseSummary(BaseModel):
     """How many would-be differences were suppressed entirely by normalization."""
 
     http_suppressed: int = 0
-    postgres_suppressed: int = 0
+    database_suppressed: int = 0
 
     @property
     def total_suppressed(self) -> int:
-        return self.http_suppressed + self.postgres_suppressed
+        return self.http_suppressed + self.database_suppressed
 
 
 class ComparisonMetadata(BaseModel):
     total_workflows: int
     total_steps: int
     duration_seconds: float
+    # The engine behind the run's database surface; None when none was observed.
+    database_type: DatabaseType | None = None
 
 
 class ComparisonResult(BaseModel):
@@ -118,22 +125,27 @@ def _compare_http(diff: HttpDiff, config: NormalizeConfig) -> Finding | None:
     )
 
 
-def _compare_postgres_modified(table: str, row_change: RowChange, config: NormalizeConfig) -> Finding | None:
+def _compare_database_modified(
+    table: str, row_change: RowChange, config: NormalizeConfig, database_type: DatabaseType
+) -> Finding | None:
     normalized_before = _normalize_independently(row_change.before, config)
     normalized_after = _normalize_independently(row_change.after, config)
     if normalized_before == normalized_after:
         return None
 
     return Finding(
-        category="postgres",
+        category="database",
         summary=f"row modified in {table} (pk={row_change.primary_key})",
         evidence_base=row_change.before,
         evidence_target=row_change.after,
         severity="changed",
+        database_type=database_type,
     )
 
 
-def _compare_postgres(diff: DBDiff, config: NormalizeConfig) -> tuple[list[Finding], int]:
+def _compare_database(
+    diff: DBDiff, config: NormalizeConfig, database_type: DatabaseType
+) -> tuple[list[Finding], int]:
     findings: list[Finding] = []
     suppressed = 0
 
@@ -141,25 +153,27 @@ def _compare_postgres(diff: DBDiff, config: NormalizeConfig) -> tuple[list[Findi
         for row in table_diff.inserted:
             findings.append(
                 Finding(
-                    category="postgres",
+                    category="database",
                     summary=f"row inserted into {table}",
                     evidence_base=None,
                     evidence_target=row,
                     severity="added",
+                    database_type=database_type,
                 )
             )
         for row in table_diff.deleted:
             findings.append(
                 Finding(
-                    category="postgres",
+                    category="database",
                     summary=f"row deleted from {table}",
                     evidence_base=row,
                     evidence_target=None,
                     severity="removed",
+                    database_type=database_type,
                 )
             )
         for row_change in table_diff.modified:
-            finding = _compare_postgres_modified(table, row_change, config)
+            finding = _compare_database_modified(table, row_change, config, database_type)
             if finding is None:
                 suppressed += 1
             else:
@@ -198,17 +212,19 @@ def _outbound_finding(call: OutboundCall, only_in: Literal["base", "target"]) ->
 def compare(
     *,
     http_diffs: list[HttpDiff],
-    postgres_diff: DBDiff | None,
+    database_diff: DBDiff | None,
     outbound_diff: OutboundCallDiff | None,
     normalize_config: NormalizeConfig,
     total_workflows: int,
     total_steps: int,
     duration_seconds: float,
+    database_type: DatabaseType | None = None,
 ) -> ComparisonResult:
     """Combine every observer's diff output into one ComparisonResult.
 
-    postgres_diff and outbound_diff are optional since a manifest may not
-    configure a database or outbound services at all.
+    database_diff and outbound_diff are optional since a manifest may not
+    configure a database or outbound services at all. database_type names the
+    engine database_diff came from, and is required alongside it.
     """
     findings: list[Finding] = []
     noise = NoiseSummary()
@@ -220,10 +236,12 @@ def compare(
         else:
             findings.append(finding)
 
-    if postgres_diff is not None:
-        postgres_findings, suppressed = _compare_postgres(postgres_diff, normalize_config)
-        findings.extend(postgres_findings)
-        noise.postgres_suppressed += suppressed
+    if database_diff is not None:
+        if database_type is None:
+            raise ValueError("compare() needs database_type to label findings from database_diff")
+        database_findings, suppressed = _compare_database(database_diff, normalize_config, database_type)
+        findings.extend(database_findings)
+        noise.database_suppressed += suppressed
 
     if outbound_diff is not None:
         findings.extend(_compare_outbound(outbound_diff))
@@ -232,6 +250,7 @@ def compare(
         total_workflows=total_workflows,
         total_steps=total_steps,
         duration_seconds=duration_seconds,
+        database_type=database_type,
     )
 
     log.info(

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import JsonBlock from "./JsonBlock";
 import { buildTimeline, formatDuration, nearestEvent, positionForEvent } from "../lib/timeline";
+import { CATEGORY_BADGE, categoryBadgeLabel } from "../lib/surfaces";
 
 /**
  * The run against a clock, scrubbed like a tape.
@@ -15,8 +16,6 @@ import { buildTimeline, formatDuration, nearestEvent, positionForEvent } from ".
  * geometry lives in lib/timeline.js.
  */
 
-const STATUS_BADGE = { http: "badge-blue", postgres: "badge-purple", outbound: "badge-orange" };
-
 /** Positions are asked for against a bar 100 wide, i.e. in percent. */
 const pct = (mark, start, end) => positionForEvent(mark, start, end, 100);
 
@@ -30,8 +29,8 @@ function MarkDetail({ mark }) {
         <span className="tl-detail-icon" aria-hidden="true">{mark.icon}</span>
         <span className="tl-detail-label">{mark.label}</span>
         {finding && (
-          <span className={`badge ${STATUS_BADGE[finding.category] ?? "badge-muted"}`}>
-            {finding.category}
+          <span className={`badge ${CATEGORY_BADGE[finding.category] ?? "badge-muted"}`}>
+            {categoryBadgeLabel(finding)}
           </span>
         )}
       </div>

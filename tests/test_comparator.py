@@ -71,7 +71,7 @@ def test_http_status_diff_produces_finding() -> None:
 
     result = compare(
         http_diffs=_http_diffs(workflow_result),
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=None,
         normalize_config=_config(),
         **_metadata_kwargs(),
@@ -98,7 +98,7 @@ def test_ignored_header_alone_does_not_produce_a_finding() -> None:
 
     result = compare(
         http_diffs=_http_diffs(workflow_result),
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=None,
         normalize_config=_config(ignore_fields=["headers.date"]),
         **_metadata_kwargs(),
@@ -117,7 +117,7 @@ def test_header_not_covered_by_ignore_rules_is_still_reported() -> None:
 
     result = compare(
         http_diffs=_http_diffs(workflow_result),
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=None,
         normalize_config=_config(ignore_fields=["headers.date"]),
         **_metadata_kwargs(),
@@ -137,7 +137,7 @@ def test_ignored_header_does_not_hide_a_real_difference() -> None:
 
     result = compare(
         http_diffs=_http_diffs(workflow_result),
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=None,
         normalize_config=_config(ignore_fields=["headers.date"]),
         **_metadata_kwargs(),
@@ -157,7 +157,7 @@ def test_wildcard_ignore_pattern_covers_headers() -> None:
 
     result = compare(
         http_diffs=_http_diffs(workflow_result),
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=None,
         normalize_config=_config(ignore_fields=["*.date"]),
         **_metadata_kwargs(),
@@ -176,14 +176,15 @@ def test_postgres_row_change_produces_finding() -> None:
 
     result = compare(
         http_diffs=[],
-        postgres_diff=postgres_diff,
+        database_diff=postgres_diff,
+        database_type="postgres",
         outbound_diff=None,
         normalize_config=_config(),
         **_metadata_kwargs(),
     )
 
     [finding] = result.findings
-    assert finding.category == "postgres"
+    assert finding.category == "database"
     assert finding.severity == "changed"
     assert finding.evidence_base == {"id": 1, "status": "pending"}
     assert finding.evidence_target == {"id": 1, "status": "shipped"}
@@ -196,7 +197,8 @@ def test_postgres_inserted_and_deleted_rows_produce_findings() -> None:
 
     result = compare(
         http_diffs=[],
-        postgres_diff=postgres_diff,
+        database_diff=postgres_diff,
+        database_type="postgres",
         outbound_diff=None,
         normalize_config=_config(),
         **_metadata_kwargs(),
@@ -216,7 +218,7 @@ def test_outbound_call_only_in_target_produces_finding() -> None:
 
     result = compare(
         http_diffs=[],
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=outbound_diff,
         normalize_config=_config(),
         **_metadata_kwargs(),
@@ -235,7 +237,7 @@ def test_outbound_calls_in_both_produce_no_finding() -> None:
 
     result = compare(
         http_diffs=[],
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=outbound_diff,
         normalize_config=_config(),
         **_metadata_kwargs(),
@@ -256,7 +258,7 @@ def test_normalized_fields_do_not_produce_findings() -> None:
 
     result = compare(
         http_diffs=_http_diffs(workflow_result),
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=None,
         normalize_config=_config(ignore_fields=["*.created_at"]),
         **_metadata_kwargs(),
@@ -280,14 +282,15 @@ def test_normalized_uuid_row_change_does_not_produce_finding() -> None:
 
     result = compare(
         http_diffs=[],
-        postgres_diff=postgres_diff,
+        database_diff=postgres_diff,
+        database_type="postgres",
         outbound_diff=None,
         normalize_config=_config(),
         **_metadata_kwargs(),
     )
 
     assert result.findings == []
-    assert result.noise_summary.postgres_suppressed == 1
+    assert result.noise_summary.database_suppressed == 1
 
 
 # -- clean comparison -----------------------------------------------------------
@@ -300,7 +303,7 @@ def test_clean_comparison_returns_empty_findings_list() -> None:
 
     result = compare(
         http_diffs=_http_diffs(workflow_result),
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=None,
         normalize_config=_config(),
         **_metadata_kwargs(),
@@ -313,7 +316,7 @@ def test_clean_comparison_returns_empty_findings_list() -> None:
 def test_metadata_is_carried_through_to_result() -> None:
     result = compare(
         http_diffs=[],
-        postgres_diff=None,
+        database_diff=None,
         outbound_diff=None,
         normalize_config=_config(),
         total_workflows=3,

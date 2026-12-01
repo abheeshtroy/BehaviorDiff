@@ -16,8 +16,8 @@ def _handles() -> RunHandles:
     return RunHandles(
         base_url="http://base.local",
         target_url="http://target.local",
-        base_postgres_dsn=None,
-        target_postgres_dsn=None,
+        base_database_dsn=None,
+        target_database_dsn=None,
     )
 
 

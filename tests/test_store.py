@@ -28,7 +28,7 @@ def _make_result(**overrides):
                 "severity": "changed",
             }
         ],
-        "noise_summary": {"http_suppressed": 2, "postgres_suppressed": 0},
+        "noise_summary": {"http_suppressed": 2, "database_suppressed": 0},
         "metadata": {
             "total_workflows": 1,
             "total_steps": 3,

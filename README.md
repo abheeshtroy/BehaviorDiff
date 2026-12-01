@@ -119,8 +119,8 @@ then compares the configured observations.
 $ behaviordiff manifest.yaml \
     --base-url http://localhost:8001 \
     --target-url http://localhost:8002 \
-    --base-pg-dsn "postgresql://...@localhost:55432/shop" \
-    --target-pg-dsn "postgresql://...@localhost:55433/shop"
+    --base-db-dsn "postgresql://...@localhost:55432/shop" \
+    --target-db-dsn "postgresql://...@localhost:55433/shop"
 
   4 finding(s):
 
@@ -130,8 +130,8 @@ $ behaviordiff manifest.yaml \
   [~] http | POST /api/checkout: status 500 -> 400; body changed
       workflow: checkout-with-discount-and-invalid-address, step 2
 
-  [+] postgres | row inserted into carts
-  [-] postgres | row deleted from carts
+  [+] database (postgres) | row inserted into carts
+  [-] database (postgres) | row deleted from carts
 
   Ran 1 workflow(s), 3 step(s) in 0.18s
 ```
@@ -195,8 +195,8 @@ Then:
 behaviordiff demo/manifests/scenario1-checkout-validation.yaml \
   --base-url http://localhost:8001 \
   --target-url http://localhost:8002 \
-  --base-pg-dsn "postgresql://postgres:postgres@localhost:55432/shop" \
-  --target-pg-dsn "postgresql://postgres:postgres@localhost:55433/shop" \
+  --base-db-dsn "postgresql://postgres:postgres@localhost:55432/shop" \
+  --target-db-dsn "postgresql://postgres:postgres@localhost:55433/shop" \
   --verbose
 ```
 
@@ -448,7 +448,7 @@ behaviordiff manifest.yaml --diff change.diff --generate-workflows  # AI workflo
 |---|---|
 | `--init [path]` | Scan a repo and generate `behaviordiff.yaml` |
 | `--base-url` / `--target-url` | URLs of already-running versions (skips orchestration) |
-| `--base-pg-dsn` / `--target-pg-dsn` | Postgres connection strings for each version |
+| `--base-db-dsn` / `--target-db-dsn` | Database connection strings for each version (`postgresql://` or `mysql://`, per `database.type`). The old `--base-pg-dsn` / `--target-pg-dsn` spellings still work but are deprecated |
 | `--diff` | Path to git diff file for AI intent extraction |
 | `--pr-description` | PR description text for AI context |
 | `--generate-workflows` | Propose test workflows from the diff |

@@ -21,9 +21,11 @@ _SECRET_QUERY = re.compile(
 )
 _BEARER = re.compile(r"\bbearer\s+[^\s,;]+", re.IGNORECASE)
 _REDACTED = "[REDACTED]"
+# The concrete engine behind a database finding, by its database_type.
+_DATABASE_LABELS = {"postgres": "Postgres", "mysql": "MySQL"}
 _GROUPS = (
     ("http", "HTTP", "http"),
-    ("database", "Database", "postgres"),
+    ("database", "Database", "database"),
     ("outbound", "Outbound", "outbound"),
     ("timing", "Timing", "latency"),
     ("other", "Other / uncategorized", None),
@@ -207,6 +209,9 @@ def _surface_counts(findings: list[dict[str, Any]]) -> str:
 def _finding_card(index: int, finding: dict[str, Any], classification: dict[str, Any] | None) -> str:
     category = _group_key(finding)
     badges = [f'<span class="badge category">{_text(category)}</span>']
+    if category == "database" and finding.get("database_type"):
+        engine = _DATABASE_LABELS.get(str(finding["database_type"]), str(finding["database_type"]))
+        badges.append(f'<span class="badge database-type">{_text(engine)}</span>')
     if finding.get("severity") is not None:
         badges.append(f'<span class="badge severity { _text(finding["severity"]) }">{_text(finding["severity"])}</span>')
     reasoning = ""

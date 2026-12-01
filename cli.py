@@ -87,17 +87,21 @@ def main() -> int:
         help="URL of the already-running target version (skips orchestration).",
     )
     parser.add_argument(
-        "--base-pg-dsn",
+        "--base-db-dsn",
         help="Database connection string for the base version, postgresql:// or mysql:// "
              "per the manifest's database.type "
              "(required with --base-url for DB observation).",
     )
     parser.add_argument(
-        "--target-pg-dsn",
+        "--target-db-dsn",
         help="Database connection string for the target version, postgresql:// or mysql:// "
              "per the manifest's database.type "
              "(required with --target-url for DB observation).",
     )
+    # Deprecated spellings from when Postgres was the only datastore. Still
+    # accepted, hidden from --help, and reconciled with the new flags below.
+    parser.add_argument("--base-pg-dsn", help=argparse.SUPPRESS)
+    parser.add_argument("--target-pg-dsn", help=argparse.SUPPRESS)
     parser.add_argument(
         "--diff",
         type=Path,
@@ -135,6 +139,9 @@ def main() -> int:
     if args.generate_workflows and not args.diff:
         parser.error("--generate-workflows requires --diff")
 
+    base_db_dsn = _resolve_deprecated_flag(parser, args.base_db_dsn, args.base_pg_dsn, "base")
+    target_db_dsn = _resolve_deprecated_flag(parser, args.target_db_dsn, args.target_pg_dsn, "target")
+
     try:
         manifest = load_manifest(args.manifest)
     except ManifestError as exc:
@@ -158,8 +165,8 @@ def main() -> int:
         manifest_path=str(args.manifest),
         base_url=args.base_url,
         target_url=args.target_url,
-        base_pg_dsn=args.base_pg_dsn,
-        target_pg_dsn=args.target_pg_dsn,
+        base_db_dsn=base_db_dsn,
+        target_db_dsn=target_db_dsn,
         diff_text=_read_diff(args.diff) if args.diff else None,
         pr_description=args.pr_description,
         generate_workflows=args.generate_workflows,
@@ -170,8 +177,8 @@ def main() -> int:
                 base=event.data["base_url"],
                 target=event.data["target_url"],
             )
-        elif event.stage == "postgres_observation_skipped":
-            log.warning("postgres_observation_skipped", reason=event.data["reason"])
+        elif event.stage == "database_observation_skipped":
+            log.warning("database_observation_skipped", reason=event.data["reason"])
         elif event.stage == "workflows_complete":
             log.info("workflows_complete", count=event.data["count"])
         elif event.stage == "done":
@@ -188,6 +195,22 @@ def main() -> int:
         return _report_error(terminal, args)
 
     return _report_result(terminal, args)
+
+
+def _resolve_deprecated_flag(
+    parser: argparse.ArgumentParser, new_value: str | None, old_value: str | None, side: str
+) -> str | None:
+    """Fold a deprecated --{side}-pg-dsn into --{side}-db-dsn.
+
+    The old flag keeps working, with a warning. Both at once is only an error
+    when they disagree — there is no right answer to pick between them.
+    """
+    if old_value is None:
+        return new_value
+    log.warning("deprecated_flag", flag=f"--{side}-pg-dsn", use_instead=f"--{side}-db-dsn")
+    if new_value is not None and new_value != old_value:
+        parser.error(f"--{side}-pg-dsn and --{side}-db-dsn disagree; pass only --{side}-db-dsn")
+    return old_value
 
 
 def _report_error(event: RunEvent, args=None) -> int:
@@ -401,7 +424,8 @@ def _print_human(
         icon = {"changed": "~", "added": "+", "removed": "-"}.get(f.severity, "?")
         label = labels.get(i)
         prefix = f"[{label.classification}] " if label else ""
-        print(f"  [{icon}] {prefix}{f.category} | {f.summary}")
+        surface = f"{f.category} ({f.database_type})" if f.database_type else f.category
+        print(f"  [{icon}] {prefix}{surface} | {f.summary}")
         if f.workflow_name:
             print(f"      workflow: {f.workflow_name}", end="")
             if f.step_index is not None:

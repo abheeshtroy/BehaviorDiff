@@ -110,11 +110,11 @@ class TestHappyPath:
         assert handles.target_url == "http://localhost:18001"
 
         # Each version gets its own database, on its own host port.
-        assert handles.base_postgres_dsn is not None
-        assert handles.target_postgres_dsn is not None
-        assert "55432" in handles.base_postgres_dsn
-        assert "55433" in handles.target_postgres_dsn
-        assert handles.base_postgres_dsn != handles.target_postgres_dsn
+        assert handles.base_database_dsn is not None
+        assert handles.target_database_dsn is not None
+        assert "55432" in handles.base_database_dsn
+        assert "55433" in handles.target_database_dsn
+        assert handles.base_database_dsn != handles.target_database_dsn
 
         assert client.networks.create.call_count == 1
         assert client.containers.run.call_count == 4
@@ -201,8 +201,8 @@ class TestHappyPath:
 
         handles = orch.start()
 
-        assert handles.base_postgres_dsn is None
-        assert handles.target_postgres_dsn is None
+        assert handles.base_database_dsn is None
+        assert handles.target_database_dsn is None
         connect_mock.assert_not_called()
         assert client.containers.run.call_count == 2
 
@@ -674,8 +674,8 @@ class TestDatabaseTypeDispatch:
     def test_mysql_run_hands_back_mysql_dsns_on_loopback(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
         _client, _connect, _cursor, handles = _start_mysql_run(monkeypatch, tmp_path)
 
-        assert handles.base_postgres_dsn == "mysql://behaviordiff:behaviordiff@127.0.0.1:33306/behaviordiff"
-        assert handles.target_postgres_dsn == "mysql://behaviordiff:behaviordiff@127.0.0.1:33307/behaviordiff"
+        assert handles.base_database_dsn == "mysql://behaviordiff:behaviordiff@127.0.0.1:33306/behaviordiff"
+        assert handles.target_database_dsn == "mysql://behaviordiff:behaviordiff@127.0.0.1:33307/behaviordiff"
 
     def test_mysql_seed_runs_as_one_multi_statement_query_and_drains_every_result(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
@@ -754,5 +754,5 @@ class TestDatabaseTypeDispatch:
         for call in client.containers.run.call_args_list[:2]:
             assert call.args[0] == "postgres:16-alpine"
             assert call.kwargs["ports"] == {"5432/tcp": ("127.0.0.1",)}
-        assert handles.base_postgres_dsn is not None and handles.base_postgres_dsn.startswith("postgresql://")
-        assert "@127.0.0.1:55432/" in handles.base_postgres_dsn
+        assert handles.base_database_dsn is not None and handles.base_database_dsn.startswith("postgresql://")
+        assert "@127.0.0.1:55432/" in handles.base_database_dsn

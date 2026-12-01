@@ -42,7 +42,7 @@ FINDINGS = [
         severity="changed",
     ),
     Finding(
-        category="postgres",
+        category="database",
         summary="row modified in carts (pk={'id': 1})",
         evidence_base={"discount_code": "SAVE10"},
         evidence_target={"discount_code": None},

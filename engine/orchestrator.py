@@ -98,10 +98,9 @@ class RunHandles:
     base_url: str
     target_url: str
     # Host-side DSNs for each version's database — postgresql:// or mysql://,
-    # whichever manifest.database.type names. (The field names predate MySQL
-    # support and are kept for existing callers.)
-    base_postgres_dsn: str | None
-    target_postgres_dsn: str | None
+    # whichever manifest.database.type names.
+    base_database_dsn: str | None
+    target_database_dsn: str | None
     # One proxy per manifest outbound service, per version, in manifest order:
     # the two lists are positionally paired so a service's base and target
     # recordings can be diffed against each other.
@@ -169,8 +168,8 @@ class Orchestrator:
             return RunHandles(
                 base_url=base_url,
                 target_url=target_url,
-                base_postgres_dsn=base_db_dsn,
-                target_postgres_dsn=target_db_dsn,
+                base_database_dsn=base_db_dsn,
+                target_database_dsn=target_db_dsn,
                 base_proxy_observers=list(self._base_proxy_observers),
                 target_proxy_observers=list(self._target_proxy_observers),
             )

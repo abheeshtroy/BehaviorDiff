@@ -1,6 +1,7 @@
 import { useState } from "react";
 import JsonBlock from "./JsonBlock";
 import { buildSequence, unattributedCount } from "../lib/sequence";
+import { CATEGORY_BADGE, categoryBadgeLabel } from "../lib/surfaces";
 
 /**
  * The run in order: what it did, when, and where the two versions parted ways.
@@ -13,8 +14,6 @@ import { buildSequence, unattributedCount } from "../lib/sequence";
  * Diverged rows open one at a time — the evidence is wide, and two of them side
  * by side is a diff of a diff.
  */
-
-const STATUS_BADGE = { http: "badge-blue", postgres: "badge-purple", outbound: "badge-orange" };
 
 function SequenceRow({ row, open, onToggle }) {
   const expandable = row.status === "diverge";
@@ -48,8 +47,8 @@ function SequenceRow({ row, open, onToggle }) {
           <span className="seq-label">{row.label}</span>
           {finding && (
             <>
-              <span className={`badge ${STATUS_BADGE[finding.category] ?? "badge-muted"}`}>
-                {finding.category}
+              <span className={`badge ${CATEGORY_BADGE[finding.category] ?? "badge-muted"}`}>
+                {categoryBadgeLabel(finding)}
               </span>
               <span className="seq-summary">{finding.summary}</span>
               {row.findingCount > 1 && (

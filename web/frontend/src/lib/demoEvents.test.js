@@ -52,7 +52,7 @@ describe("scripted event streams", () => {
   it("snapshots the database before and after the workflows run", () => {
     for (const scenario of SCENARIO_LIST) {
       const phases = scenario.events
-        .filter((e) => e.stage === "observing_postgres")
+        .filter((e) => e.stage === "observing_database")
         .map((e) => e.data.phase);
       expect(phases).toEqual(["before", "after"]);
     }

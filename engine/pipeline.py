@@ -10,8 +10,8 @@ Stages, in the order a successful run yields them:
 
     environments_starting        about to start (or attach to) both versions
     environments_ready           both versions are reachable
-    postgres_observation_skipped a dsn is missing, so no DB observation
-    observing_postgres           snapshotting tables (data.phase before/after)
+    database_observation_skipped a dsn is missing, so no DB observation
+    observing_database           snapshotting tables (data.phase before/after)
     workflow_started             one workflow is about to run
     workflow_completed           that workflow finished
     workflows_complete           every workflow has run
@@ -111,8 +111,8 @@ def run_pipeline(
     manifest_path: str | Path | None = None,
     base_url: str | None = None,
     target_url: str | None = None,
-    base_pg_dsn: str | None = None,
-    target_pg_dsn: str | None = None,
+    base_db_dsn: str | None = None,
+    target_db_dsn: str | None = None,
     diff_text: str | None = None,
     pr_description: str | None = None,
     generate_workflows: bool = False,
@@ -120,7 +120,7 @@ def run_pipeline(
     """Run one comparison of the manifest's base and target, yielding progress.
 
     Passing both base_url and target_url attaches to already-running versions
-    and skips orchestration entirely; the Postgres dsns are then the caller's
+    and skips orchestration entirely; the database dsns are then the caller's
     to supply, and DB observation is skipped without them.
 
     diff_text enables the advisory AI layer (intent extraction and finding
@@ -166,8 +166,8 @@ def run_pipeline(
             handles = RunHandles(
                 base_url=base_url.rstrip("/"),
                 target_url=target_url.rstrip("/"),
-                base_postgres_dsn=base_pg_dsn or None,
-                target_postgres_dsn=target_pg_dsn or None,
+                base_database_dsn=base_db_dsn or None,
+                target_database_dsn=target_db_dsn or None,
             )
         else:
             yield emit(
@@ -191,27 +191,27 @@ def run_pipeline(
         # version's delta, then compare the two deltas. Since both databases were
         # seeded identically, a change both versions made in the same way cancels
         # out and only real behavioral differences remain.
-        observe_db = bool(manifest.database and handles.base_postgres_dsn and handles.target_postgres_dsn)
+        observe_db = bool(manifest.database and handles.base_database_dsn and handles.target_database_dsn)
         if manifest.database and not observe_db:
             yield emit(
-                "postgres_observation_skipped",
+                "database_observation_skipped",
                 f"Skipping {manifest.database.type} observation: a dsn is missing for one or both versions",
-                {"reason": "a dsn is missing for one or both versions"},
+                {"reason": "a dsn is missing for one or both versions", "database_type": manifest.database.type},
             )
 
-        base_pg_before = target_pg_before = None
+        base_db_before = target_db_before = None
         observer_class: type[DatastoreObserver] | None = None
         if observe_db:
             assert manifest.database is not None
             observer_class = _datastore_observer(manifest.database.type)
             tables = manifest.database.observe_tables
             yield emit(
-                "observing_postgres",
+                "observing_database",
                 f"Snapshotting {len(tables)} table(s) before the workflows run",
-                {"phase": "before", "tables": list(tables)},
+                {"phase": "before", "tables": list(tables), "database_type": manifest.database.type},
             )
-            base_pg_before = observer_class(handles.base_postgres_dsn).snapshot(tables)
-            target_pg_before = observer_class(handles.target_postgres_dsn).snapshot(tables)
+            base_db_before = observer_class(handles.base_database_dsn).snapshot(tables)
+            target_db_before = observer_class(handles.target_database_dsn).snapshot(tables)
 
         # Run workflows. One shared client across all of them, the same way
         # run_workflows would if it were handed the whole list at once; the
@@ -254,22 +254,22 @@ def run_pipeline(
         http_diffs = HttpObserver.diff(base_obs, target_obs)
 
         # Observe the database
-        pg_diff = None
+        db_diff = None
         if observe_db:
             assert manifest.database is not None
-            assert base_pg_before is not None and target_pg_before is not None
+            assert base_db_before is not None and target_db_before is not None
             assert observer_class is not None
             tables = manifest.database.observe_tables
             yield emit(
-                "observing_postgres",
+                "observing_database",
                 f"Snapshotting {len(tables)} table(s) after the workflows ran",
-                {"phase": "after", "tables": list(tables)},
+                {"phase": "after", "tables": list(tables), "database_type": manifest.database.type},
             )
-            base_pg_after = observer_class(handles.base_postgres_dsn).snapshot(tables)
-            target_pg_after = observer_class(handles.target_postgres_dsn).snapshot(tables)
-            base_delta = observer_class.diff(base_pg_before, base_pg_after)
-            target_delta = observer_class.diff(target_pg_before, target_pg_after)
-            pg_diff = observer_class.compare_deltas(base_delta, target_delta, config=manifest.normalize)
+            base_db_after = observer_class(handles.base_database_dsn).snapshot(tables)
+            target_db_after = observer_class(handles.target_database_dsn).snapshot(tables)
+            base_delta = observer_class.diff(base_db_before, base_db_after)
+            target_delta = observer_class.diff(target_db_before, target_db_after)
+            db_diff = observer_class.compare_deltas(base_delta, target_delta, config=manifest.normalize)
 
         # Observe outbound calls. One proxy pair per manifest outbound service,
         # paired positionally; compare() takes a single diff, so the per-service
@@ -292,7 +292,8 @@ def run_pipeline(
         yield emit("comparing", "Comparing observations")
         result = compare(
             http_diffs=http_diffs,
-            postgres_diff=pg_diff,
+            database_diff=db_diff,
+            database_type=manifest.database.type if db_diff is not None and manifest.database else None,
             outbound_diff=outbound_diff,
             normalize_config=manifest.normalize,
             total_workflows=len(workflow_results),

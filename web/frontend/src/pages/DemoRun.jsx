@@ -8,6 +8,7 @@ import SequenceDiagram from "../components/SequenceDiagram";
 import StateNotice from "../components/StateNotice";
 import TimelineScrubber from "../components/TimelineScrubber";
 import { beatFor } from "../lib/orientation";
+import { CATEGORY_ACCENT, CATEGORY_BADGE, categoryBadgeLabel } from "../lib/surfaces";
 
 const PHASES = [
   "starting containers",
@@ -19,8 +20,6 @@ const PHASES = [
 
 const TABS = ["findings", "sequence", "blast radius", "timeline"];
 
-const CAT_TAG = { http: "badge-blue", postgres: "badge-purple", outbound: "badge-orange", latency: "badge-muted" };
-const CAT_ACCENT = { http: "accent-http", postgres: "accent-postgres", outbound: "accent-outbound", latency: "accent-latency" };
 const CLS_TAG = { intended: "badge-green", suspicious: "badge-red", noise: "badge-muted" };
 const SEV = { changed: "~", added: "+", removed: "−" };
 
@@ -61,11 +60,11 @@ function Finding({ f, index, visible, autoOpen }) {
       onClick={() => setOpen(!open)}
       style={{ transitionDelay: `${index * 0.11}s` }}
     >
-      <div className={`finding-accent ${CAT_ACCENT[f.category]}`} />
+      <div className={`finding-accent ${CATEGORY_ACCENT[f.category]}`} />
       <div className="finding-body">
         <div className="finding-top">
           <span className="finding-sev">{SEV[f.severity]}</span>
-          <span className={`badge ${CAT_TAG[f.category]}`}>{f.category}</span>
+          <span className={`badge ${CATEGORY_BADGE[f.category]}`}>{categoryBadgeLabel(f)}</span>
           <span className={`badge ${CLS_TAG[f.classification]}`}>{f.classification}</span>
           <span className="finding-summary">{f.summary}</span>
           <span className="finding-chevron">{open ? "▲" : "▼"}</span>
@@ -133,7 +132,7 @@ export default function DemoRun() {
   const viewFindings = s.findings.map(asEngineFinding);
   // The scenario keeps one suppression total; the grid only ever reads the sum
   // of the two counters a real noise summary carries.
-  const noiseSummary = { http_suppressed: s.suppressed, postgres_suppressed: 0 };
+  const noiseSummary = { http_suppressed: s.suppressed, database_suppressed: 0 };
 
   function schedule(fn, ms) {
     timers.current.push(setTimeout(fn, ms));

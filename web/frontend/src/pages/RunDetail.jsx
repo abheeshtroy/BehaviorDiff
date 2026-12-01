@@ -9,9 +9,8 @@ import StateNotice from "../components/StateNotice";
 import TimelineScrubber from "../components/TimelineScrubber";
 import { changeIntent, humanizeFinding, runHeadline } from "../lib/findings";
 import { scenarioForManifest } from "../lib/scenarios";
+import { CATEGORY_ACCENT, CATEGORY_BADGE, categoryBadgeLabel, totalSuppressed } from "../lib/surfaces";
 
-const CAT_BADGE = { http: "badge-blue", postgres: "badge-purple", outbound: "badge-orange", latency: "badge-muted" };
-const CAT_ACCENT = { http: "accent-http", postgres: "accent-postgres", outbound: "accent-outbound", latency: "accent-latency" };
 const CLASS_BADGE = { intended: "badge-green", suspicious: "badge-red", noise: "badge-muted" };
 const SEV_ICON = { changed: "~", added: "+", removed: "−" };
 
@@ -25,11 +24,11 @@ function FindingCard({ finding, index, classification, manifestPath }) {
 
   return (
     <div className="finding-card" onClick={() => setOpen(!open)}>
-      <div className={`finding-accent ${CAT_ACCENT[finding.category] || ""}`} />
+      <div className={`finding-accent ${CATEGORY_ACCENT[finding.category] || ""}`} />
       <div className="finding-body">
         <div className="finding-top">
           <span className="finding-sev">{SEV_ICON[finding.severity] || "?"}</span>
-          <span className={`badge ${CAT_BADGE[finding.category] || "badge-muted"}`}>{finding.category}</span>
+          <span className={`badge ${CATEGORY_BADGE[finding.category] || "badge-muted"}`}>{categoryBadgeLabel(finding)}</span>
           {label && <span className={`badge ${CLASS_BADGE[label.classification] || "badge-muted"}`}>{label.classification}</span>}
           <span className="finding-summary">{readable || finding.summary}</span>
           <span className="finding-chevron">{open ? "▲" : "▼"}</span>
@@ -132,7 +131,7 @@ export default function RunDetail() {
   const { result, classification } = run;
   const findings = result.findings || [];
   const noise = result.noise_summary || {};
-  const suppressed = (noise.http_suppressed || 0) + (noise.postgres_suppressed || 0);
+  const suppressed = totalSuppressed(noise);
   const suspicious = classification?.classifications?.filter(c => c.classification === "suspicious").length || 0;
   const headline = runHeadline(run);
   const intent = changeIntent(run);

@@ -43,7 +43,7 @@ def _make_result():
                 "severity": "changed",
             }
         ],
-        "noise_summary": {"http_suppressed": 1, "postgres_suppressed": 0},
+        "noise_summary": {"http_suppressed": 1, "database_suppressed": 0},
         "metadata": {"total_workflows": 1, "total_steps": 2, "duration_seconds": 0.8},
     }
 

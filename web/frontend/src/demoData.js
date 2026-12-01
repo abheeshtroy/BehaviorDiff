@@ -48,9 +48,9 @@ const SCRIPTS = {
     // it is the only one whose real keys have been seen rather than guessed.
     readable: {
       "http:changed:POST /api/checkout": "Checkout rejects the bad address with a 400 instead of failing with a 500",
-      "postgres:added:carts": "Cart stored with its discount cleared",
-      "postgres:removed:carts": "The discounted cart no longer exists",
-      "postgres:added:payment_calls": "Card charged on a rejected order",
+      "database:added:carts": "Cart stored with its discount cleared",
+      "database:removed:carts": "The discounted cart no longer exists",
+      "database:added:payment_calls": "Card charged on a rejected order",
     },
     findings: [
       {
@@ -62,7 +62,7 @@ const SCRIPTS = {
         target: { status_code: 400, body: { detail: "Cart is empty" } },
       },
       {
-        category: "postgres", classification: "suspicious", severity: "changed",
+        category: "database", database_type: "postgres", classification: "suspicious", severity: "changed",
         summary: "Discount silently cleared",
         workflow: "checkout-flow", step: null,
         reasoning: "carts.discount zeroed on the failure path, not mentioned in the PR", confidence: 0.82,
@@ -113,7 +113,7 @@ const SCRIPTS = {
     suppressed: 7,
     findings: [
       {
-        category: "postgres", classification: "suspicious", severity: "added",
+        category: "database", database_type: "postgres", classification: "suspicious", severity: "added",
         summary: "Duplicate job rows inserted into job_queue",
         workflow: "fulfillment", step: null,
         reasoning: "Two rows per order instead of one — decorator and call site both schedule", confidence: 0.91,
@@ -220,7 +220,7 @@ function syntheticEvents(scenario) {
     base_url: "http://localhost:8001",
     target_url: "http://localhost:8002",
   });
-  push(GAP.snapshot, "observing_postgres", "Snapshotting tables before the workflows run", { phase: "before" });
+  push(GAP.snapshot, "observing_database", "Snapshotting tables before the workflows run", { phase: "before", database_type: "postgres" });
 
   const names = workflowNames(scenario);
   names.forEach((name, index) => {
@@ -231,7 +231,7 @@ function syntheticEvents(scenario) {
 
   push(GAP.observe, "workflows_complete", `Ran ${names.length} workflow(s)`, { count: names.length });
   push(GAP.observe, "observing_http", "Comparing HTTP responses");
-  push(GAP.snapshot, "observing_postgres", "Snapshotting tables after the workflows ran", { phase: "after" });
+  push(GAP.snapshot, "observing_database", "Snapshotting tables after the workflows ran", { phase: "after", database_type: "postgres" });
   push(GAP.compare, "comparing", "Comparing observations");
   push(GAP.classify, "classifying", `Classifying ${scenario.findings.length} finding(s) against the change's intent`, {
     findings: scenario.findings.length,

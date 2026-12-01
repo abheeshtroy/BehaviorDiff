@@ -2,7 +2,7 @@
  * Grouping raw pipeline stages into the four phases a viewer can follow.
  *
  * The pipeline emits stage names meant for a log — `environments_starting`,
- * `observing_postgres` — and it grows new ones over time. Rather than
+ * `observing_database` — and it grows new ones over time. Rather than
  * enumerate them and go stale, unknown stages attach to whichever phase is
  * already running, so a new stage can never push the display into a phase
  * that hasn't been reached. The raw log stays available underneath; this is
@@ -23,8 +23,8 @@ const STAGE_PHASE = {
   workflow_completed: 1,
   workflows_complete: 1,
   observing_http: 2,
-  observing_postgres: 2,
-  postgres_observation_skipped: 2,
+  observing_database: 2,
+  database_observation_skipped: 2,
   comparing: 2,
   classifying: 3,
   // Saving is the tail of the run and has no phase of its own; it belongs

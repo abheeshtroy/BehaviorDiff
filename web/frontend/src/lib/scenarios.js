@@ -6,7 +6,7 @@ const MANIFEST_DIR = "demo/manifests";
 
 const CATEGORY_SURFACE = {
   http: "HTTP responses",
-  postgres: "database rows",
+  database: "database rows",
   outbound: "outbound calls",
   latency: "timing",
 };

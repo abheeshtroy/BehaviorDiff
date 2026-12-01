@@ -9,6 +9,8 @@
  * without a DOM, the way the rest of lib/ is.
  */
 
+import { databaseLabel } from "./surfaces";
+
 /**
  * Stages worth a row. Standing the environments up and writing the run to the
  * store are things the harness did, not things the app did, so they are left
@@ -19,7 +21,7 @@ const SHOWN_STAGES = new Set([
   "workflow_started",
   "workflow_completed",
   "observing_http",
-  "observing_postgres",
+  "observing_database",
   "comparing",
   "classifying",
   "done",
@@ -30,7 +32,7 @@ const ENGINE_STAGES = new Set(["comparing", "classifying", "done"]);
 
 const ICON = {
   http: "→",
-  postgres: "◆",
+  database: "◆",
   outbound: "⟐",
   engine: "⊙",
 };
@@ -39,7 +41,7 @@ const STAGE_ICON = {
   workflow_started: ICON.http,
   workflow_completed: ICON.http,
   observing_http: ICON.http,
-  observing_postgres: ICON.postgres,
+  observing_database: ICON.database,
   comparing: ICON.engine,
   classifying: ICON.engine,
   done: ICON.engine,
@@ -61,8 +63,9 @@ function label(event) {
       return data.name ?? data.workflow_name ?? "workflow";
     case "workflow_completed":
       return `Completed: ${data.name ?? data.workflow_name ?? "workflow"}`;
-    case "observing_postgres":
-      return `DB snapshot (${data.phase ?? "unknown"})`;
+    case "observing_database":
+      // The stage is neutral; the event names the engine when it knows it.
+      return `${databaseLabel(data.database_type) ?? "DB"} snapshot (${data.phase ?? "unknown"})`;
     case "observing_http":
       return "HTTP comparison";
     case "comparing":
@@ -86,7 +89,7 @@ function workflowOf(event) {
  *
  * A finding naming a workflow lands on that workflow's completion — the point
  * in the run by which the difference existed. The comparator leaves
- * workflow_name unset on Postgres and outbound findings (it diffs whole-run
+ * workflow_name unset on database and outbound findings (it diffs whole-run
  * database deltas, not per-workflow ones), so those land on the closing DB
  * snapshot instead of vanishing from a view whose whole job is to show where
  * things went wrong.
@@ -125,7 +128,7 @@ export function buildSequence(events, findings = []) {
   const { byWorkflow, runLevel } = groupFindings(findings);
   // Run-level differences are shown once, on the last DB snapshot — the after
   // snapshot when there is one, so they read as the state the run left behind.
-  const runLevelRow = shown.filter((e) => e.stage === "observing_postgres").pop();
+  const runLevelRow = shown.filter((e) => e.stage === "observing_database").pop();
 
   const start = events[0].timestamp;
 

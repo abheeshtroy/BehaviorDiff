@@ -38,7 +38,7 @@ export function humanizeFinding(finding, manifestPath) {
  * A stable identifier for a finding: what changed, how, and to what.
  *
  * Parses the subject back out of the comparator's summary grammar — the table
- * for postgres rows, "METHOD /path" for HTTP and outbound calls. Anything it
+ * for database rows, "METHOD /path" for HTTP and outbound calls. Anything it
  * cannot parse degrades to "category:severity", which is still a usable key
  * for a scenario that only has one finding of that shape.
  */
