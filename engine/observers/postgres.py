@@ -73,6 +73,33 @@ class PostgresObserver(DatastoreObserver):
         log.info("snapshot taken", tables=tables, row_counts={t: len(r) for t, r in table_rows.items()})
         return Snapshot(tables=table_rows, primary_keys=primary_keys)
 
+    def list_tables(self) -> list[str]:
+        """Base tables in current_schema() — the schema snapshot() reads unqualified names from.
+
+        pg_catalog and information_schema are never the current schema of an
+        app connection, so the system catalogs are excluded by the scope.
+        """
+        query = """
+            SELECT table_name
+            FROM information_schema.tables
+            WHERE table_schema = current_schema()
+              AND table_type = 'BASE TABLE'
+            ORDER BY table_name
+        """
+        try:
+            with psycopg.connect(self.dsn) as conn, conn.cursor() as cur:
+                cur.execute(query)
+                return [row[0] for row in cur.fetchall()]
+        except psycopg.Error as exc:
+            raise PostgresObserverError(f"failed to list tables: {exc}") from exc
+
+    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
+        try:
+            with psycopg.connect(self.dsn) as conn:
+                return {table: self._primary_key_columns(conn, table) for table in tables}
+        except psycopg.Error as exc:
+            raise PostgresObserverError(f"failed to read primary keys for {tables}: {exc}") from exc
+
     def _primary_key_columns(self, conn: psycopg.Connection, table: str) -> list[str]:
         # Scoped to current_schema(), the schema an unqualified `SELECT * FROM
         # table` resolves against first: a same-named table in another schema

@@ -48,7 +48,17 @@ def test_postgres_error_still_catches_shared_diff_errors() -> None:
 # -- settled_snapshot --------------------------------------------------------------
 
 
-class _ScriptedObserver(DatastoreObserver):
+class _Fake(DatastoreObserver):
+    """A datastore with nothing to discover; subclasses script snapshot()."""
+
+    def list_tables(self) -> list[str]:
+        return []
+
+    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
+        return {}
+
+
+class _ScriptedObserver(_Fake):
     """Returns one scripted table state per read, repeating the last."""
 
     def __init__(self, states: list[list[dict]]) -> None:
@@ -98,7 +108,7 @@ def test_settled_snapshot_with_no_timeout_reads_once() -> None:
 def test_settled_snapshot_gives_up_at_the_cap_and_logs_it() -> None:
     from structlog.testing import capture_logs
 
-    class _NeverQuiet(DatastoreObserver):
+    class _NeverQuiet(_Fake):
         def __init__(self) -> None:
             self.reads = 0
 
@@ -112,3 +122,36 @@ def test_settled_snapshot_gives_up_at_the_cap_and_logs_it() -> None:
 
     assert snapshot.tables["jobs"] == [{"id": observer.reads}]
     assert any("did not settle" in entry["event"] and entry["log_level"] == "warning" for entry in logs)
+
+
+
+# -- discover_tables -----------------------------------------------------------------
+
+
+class _Catalog(_Fake):
+    def __init__(self, keys: dict[str, list[str]]) -> None:
+        self.keys = keys
+
+    def snapshot(self, tables: list[str]) -> Snapshot:
+        raise AssertionError("discovery must not snapshot")
+
+    def list_tables(self) -> list[str]:
+        return sorted(self.keys)
+
+    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
+        return {table: self.keys[table] for table in tables}
+
+
+def test_discover_tables_returns_every_keyed_table() -> None:
+    assert _Catalog({"orders": ["id"], "carts": ["id"]}).discover_tables() == ["carts", "orders"]
+
+
+def test_a_discovered_table_without_a_primary_key_is_skipped_with_a_warning() -> None:
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        tables = _Catalog({"orders": ["id"], "audit_log": []}).discover_tables()
+
+    assert tables == ["orders"]
+    [warning] = [entry for entry in logs if entry["log_level"] == "warning"]
+    assert warning["tables"] == ["audit_log"]

@@ -281,6 +281,13 @@ directory relative to the manifest (default `.`); `compare.base_ref` and
 optional JSON bodies and captures. Optional `database` config observes
 Postgres or MySQL tables (`database.type: postgres | mysql`), `outbound` config mocks external HTTP services, and
 `normalize` controls noise suppression. Unknown keys are rejected.
+`database.observe_tables` is optional: omit it (or leave it empty) and every
+user table in the connected database/schema is observed — base tables only, no
+views, nothing from the system catalogs, each version discovering its own. A
+discovered table without a primary key is skipped with a warning, since rows
+are matched by key; a table you list explicitly without one still fails the
+run. Observing everything reads every row of every table on each snapshot, so
+on a large schema, list the tables that matter.
 Before each after-snapshot the observed tables are read until two consecutive
 reads match, so writes an app makes after it has answered (a background task, a
 queue consumer) are captured: `database.settle_interval` (default `0.25` s) is

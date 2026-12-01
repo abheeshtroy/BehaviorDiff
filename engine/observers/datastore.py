@@ -90,6 +90,39 @@ class DatastoreObserver(ABC):
         read or has no primary key, since row-by-row diffing depends on one.
         """
 
+    @abstractmethod
+    def list_tables(self) -> list[str]:
+        """Every user table in the connected database/schema, sorted by name.
+
+        Base tables only — no views, and nothing from the engine's system
+        catalogs. Scoped the same way snapshot() resolves an unqualified table
+        name, so every name returned can be snapshotted as given.
+        """
+
+    @abstractmethod
+    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
+        """Each table's primary key columns, in key order; [] for a table without one."""
+
+    def discover_tables(self) -> list[str]:
+        """The tables to observe when the manifest names none: every keyed user table.
+
+        A discovered table with no primary key can't be diffed row by row. The
+        user never asked for it, so it is skipped with a warning rather than
+        failing the run — unlike a table the manifest names, which snapshot()
+        still refuses.
+        """
+        tables = self.list_tables()
+        keys = self.primary_keys(tables)
+        keyless = [table for table in tables if not keys.get(table)]
+        if keyless:
+            log.warning(
+                "skipping discovered tables without a primary key; name a key or list tables explicitly",
+                tables=keyless,
+            )
+        observed = [table for table in tables if keys.get(table)]
+        log.info("discovered tables to observe", tables=observed)
+        return observed
+
     def settled_snapshot(self, tables: list[str], *, timeout_s: float, interval_s: float) -> Snapshot:
         """Snapshot the tables once they stop changing.
 

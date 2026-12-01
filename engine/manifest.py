@@ -66,7 +66,9 @@ DatabaseType = Literal["postgres", "mysql"]
 class DatabaseConfig(StrictModel):
     type: DatabaseType
     seed: str
-    observe_tables: list[str] = Field(min_length=1)
+    # Tables to snapshot. Absent or empty observes every user table in the
+    # connected database/schema (see DatastoreObserver.discover_tables).
+    observe_tables: list[str] = Field(default_factory=list)
     # Before each after-snapshot, the observed tables are read repeatedly until
     # two consecutive reads match, so writes an app makes after answering (a
     # background task, a queue consumer) have landed. settle_interval is the

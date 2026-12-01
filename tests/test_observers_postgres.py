@@ -429,3 +429,45 @@ def test_primary_key_discovery_is_scoped_to_the_current_schema(monkeypatch: pyte
     assert "tc.table_schema = current_schema()" in query
     assert "tc.table_name = kcu.table_name" in query
     assert params == ("orders",)
+
+
+
+# -- list_tables / primary_keys ------------------------------------------------------
+
+
+def _conn_with(*cursors: MagicMock) -> MagicMock:
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+    conn.__exit__.return_value = False
+    conn.cursor.side_effect = list(cursors)
+    return conn
+
+
+def test_list_tables_reads_base_tables_of_the_current_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    cursor = _mock_cursor([("carts",), ("orders",)])
+    monkeypatch.setattr(pg_module.psycopg, "connect", MagicMock(return_value=_conn_with(cursor)))
+
+    tables = PostgresObserver(dsn="postgresql://fake").list_tables()
+
+    assert tables == ["carts", "orders"]
+    query = cursor.execute.call_args.args[0]
+    assert "table_schema = current_schema()" in query
+    assert "table_type = 'BASE TABLE'" in query
+
+
+def test_primary_keys_reports_an_empty_key_for_a_keyless_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _conn_with(_mock_cursor([("id",)]), _mock_cursor([]))
+    monkeypatch.setattr(pg_module.psycopg, "connect", MagicMock(return_value=conn))
+
+    keys = PostgresObserver(dsn="postgresql://fake").primary_keys(["orders", "audit_log"])
+
+    assert keys == {"orders": ["id"], "audit_log": []}
+
+
+def test_list_tables_wraps_psycopg_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psycopg
+
+    monkeypatch.setattr(pg_module.psycopg, "connect", MagicMock(side_effect=psycopg.OperationalError("down")))
+
+    with pytest.raises(PostgresObserverError, match="failed to list tables"):
+        PostgresObserver(dsn="postgresql://fake").list_tables()

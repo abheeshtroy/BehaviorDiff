@@ -16,7 +16,8 @@ on snapshots without knowing which engine produced them.
    accept it, since all three use that literal.
 
 2. **Observer.** Create `engine/observers/<name>.py` with a class that
-   subclasses `DatastoreObserver` and implements `snapshot(tables) -> Snapshot`:
+   subclasses `DatastoreObserver` and implements `snapshot(tables) -> Snapshot`,
+   `list_tables() -> list[str]` and `primary_keys(tables) -> dict[str, list[str]]`:
    - Connect from the DSN the orchestrator hands back.
    - Discover each table's primary key, **scoped to the connected
      database/schema** (Postgres uses `current_schema()`, MySQL uses
@@ -26,6 +27,14 @@ on snapshots without knowing which engine produced them.
      identifier rules. Never splice a raw name into the SQL.
    - Raise a subclass of `DatastoreObserverError` with context on any driver
      error, or when a table has no primary key.
+   - `list_tables()` returns every base table (no views) in the same scope
+     `snapshot()` resolves unqualified names in, sorted. Scoping it that way
+     also keeps the engine's system catalogs out. This is what a manifest that
+     omits `observe_tables` observes.
+   - `primary_keys(tables)` returns each table's key columns in key order, and
+     `[]` for a table without one. `discover_tables()` on the base class uses it
+     to skip a discovered keyless table with a warning; a table the manifest
+     names explicitly still fails in `snapshot()`.
 
    Then add the class to `_datastore_observer()` in `engine/pipeline.py`.
 
@@ -37,6 +46,9 @@ on snapshots without knowing which engine produced them.
      timeout. Engines that initialize on first boot need a longer one.
    - `_seed_database`: run the whole seed file, and fail loudly on an error in
      any statement, not just the first.
+   - `_recreate_database`: drop and recreate the app's database from an
+     administrative connection, so calibration's `reset()` can re-seed it
+     between runs.
    - `_database_dsn`: the host-side DSN shape the observer parses.
    - `_database_environment`: `DATABASE_URL` plus the engine's conventional
      variables for the app.
@@ -50,8 +62,8 @@ on snapshots without knowing which engine produced them.
 
 6. **Tests.**
    - `tests/test_observers_<name>.py`: mock the driver's `connect` and assert
-     the PK query is scoped, identifiers are quoted, the snapshot shape is
-     right, and errors are wrapped.
+     the PK and table-listing queries are scoped, identifiers are quoted, the
+     snapshot shape is right, and errors are wrapped.
    - `tests/test_orchestrator.py`: image, env, loopback port, DSN and seed
      handling for the new type (see `TestDatabaseTypeDispatch`).
    - An opt-in end-to-end test like `tests/test_integration_mysql.py`, run with

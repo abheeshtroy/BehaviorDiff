@@ -825,6 +825,12 @@ class _LiveTable(pipeline_module.DatastoreObserver):
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
 
+    def list_tables(self) -> list[str]:
+        return ["jobs"]
+
+    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
+        return {table: ["id"] for table in tables}
+
     def snapshot(self, tables: list[str]) -> Any:
         return pipeline_module.Snapshot(
             tables={table: [dict(row) for row in self.rows] for table in tables},
@@ -855,3 +861,69 @@ def test_a_write_landing_after_the_workflow_returns_is_captured(patched: _Patche
 
     db_diff = patched.compare.call_args.kwargs["database_diff"]
     assert db_diff.tables["jobs"].inserted == [{"id": 1, "status": "fulfilled"}]
+
+
+
+# -- table discovery ---------------------------------------------------------------
+
+
+def _discovering_observer(tables_by_dsn: dict[str, list[str]]) -> MagicMock:
+    """An observer class whose instances discover the given tables for their dsn."""
+
+    def make(dsn: str) -> MagicMock:
+        instance = MagicMock()
+        instance.discover_tables.return_value = tables_by_dsn[dsn]
+        return instance
+
+    observer_class = MagicMock(side_effect=make)
+    observer_class.diff.return_value = pipeline_module.DBDiff(tables={})
+    return observer_class
+
+
+def test_a_manifest_without_observe_tables_observes_every_discovered_table(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    data = _manifest_dict(with_database=True)
+    del data["database"]["observe_tables"]
+    observer_class = _discovering_observer({BASE_DSN: ["carts", "orders"], TARGET_DSN: ["carts", "orders"]})
+
+    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+        events = list(run_pipeline(parse_manifest(data)))
+
+    before = [e for e in events if e.stage == "observing_database"][0]
+    assert before.data["tables"] == ["carts", "orders"]
+    assert before.data["discovered"] is True
+
+
+def test_each_version_snapshots_only_the_tables_it_has(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    data = _manifest_dict(with_database=True)
+    data["database"]["observe_tables"] = []
+    instances: dict[str, MagicMock] = {}
+    tables_by_dsn = {BASE_DSN: ["orders"], TARGET_DSN: ["orders", "refunds"]}
+
+    def make(dsn: str) -> MagicMock:
+        instance = instances.setdefault(dsn, MagicMock())
+        instance.discover_tables.return_value = tables_by_dsn[dsn]
+        return instance
+
+    observer_class = MagicMock(side_effect=make)
+    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+        events = list(run_pipeline(parse_manifest(data)))
+
+    assert instances[BASE_DSN].snapshot.call_args.args[0] == ["orders"]
+    assert instances[TARGET_DSN].snapshot.call_args.args[0] == ["orders", "refunds"]
+    assert instances[TARGET_DSN].settled_snapshot.call_args.args[0] == ["orders", "refunds"]
+    before = [e for e in events if e.stage == "observing_database"][0]
+    assert before.data["tables"] == ["orders", "refunds"]
+
+
+def test_listed_tables_are_used_as_given_without_discovery(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    observer_class = MagicMock()
+
+    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+        events = list(run_pipeline(_manifest(with_database=True)))
+
+    observer_class.return_value.discover_tables.assert_not_called()
+    assert observer_class.return_value.snapshot.call_args.args[0] == ["carts", "orders"]
+    assert [e for e in events if e.stage == "observing_database"][0].data["discovered"] is False

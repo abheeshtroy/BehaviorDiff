@@ -92,7 +92,7 @@ app:
 database:
   type: postgres  # or mysql
   seed: seed.sql
-  observe_tables:
+  observe_tables:  # optional; omit to observe every keyed user table
     - orders
     - payments
     - carts
