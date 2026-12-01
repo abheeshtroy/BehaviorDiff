@@ -158,6 +158,70 @@ def get_run(run_id: str, *, db_path: Path | None = None) -> dict[str, Any] | Non
         data["intent"] = json.loads(intent_raw) if intent_raw else None
         data["classification"] = json.loads(class_raw) if class_raw else None
         data["events"] = json.loads(events_raw) if events_raw else None
-        return data
+        return _upgrade_legacy_names(data)
     finally:
         conn.close()
+
+
+# -- legacy run format ------------------------------------------------------
+#
+# Runs saved before the database surface was named neutrally say "postgres"
+# where they now say "database". Rows in ~/.behaviordiff/runs.db are never
+# rewritten, so the old names are translated here, on the way out, and
+# nowhere else: everything past get_run() only ever sees the current names.
+# Every run in that old format observed Postgres — it was the only datastore
+# the engine supported — so its database_type is "postgres".
+
+_LEGACY_DATABASE_TYPE = "postgres"
+_LEGACY_STAGES = {
+    "observing_postgres": "observing_database",
+    "postgres_observation_skipped": "database_observation_skipped",
+}
+_LEGACY_DSN_KEYS = {
+    "base_postgres_dsn": "base_database_dsn",
+    "target_postgres_dsn": "target_database_dsn",
+}
+
+
+def _upgrade_legacy_names(run: dict[str, Any]) -> dict[str, Any]:
+    """Translate an old-format stored run to the current names, in place.
+
+    Idempotent, and a no-op on a run saved in the current format.
+    """
+    result = run.get("result")
+    observed_legacy_database = False
+
+    if isinstance(result, dict):
+        for finding in result.get("findings") or []:
+            if isinstance(finding, dict) and finding.get("category") == "postgres":
+                finding["category"] = "database"
+                finding.setdefault("database_type", _LEGACY_DATABASE_TYPE)
+                observed_legacy_database = True
+
+        noise = result.get("noise_summary")
+        if isinstance(noise, dict) and "postgres_suppressed" in noise:
+            noise.setdefault("database_suppressed", noise["postgres_suppressed"])
+            del noise["postgres_suppressed"]
+
+    for event in run.get("events") or []:
+        if not isinstance(event, dict):
+            continue
+        new_stage = _LEGACY_STAGES.get(event.get("stage"))
+        if new_stage is not None:
+            event["stage"] = new_stage
+            observed_legacy_database = True
+            if new_stage == "observing_database" and isinstance(event.get("data"), dict):
+                event["data"].setdefault("database_type", _LEGACY_DATABASE_TYPE)
+        data = event.get("data")
+        if isinstance(data, dict):
+            for old, new in _LEGACY_DSN_KEYS.items():
+                if old in data:
+                    data.setdefault(new, data[old])
+                    del data[old]
+
+    if observed_legacy_database and isinstance(result, dict):
+        metadata = result.get("metadata")
+        if isinstance(metadata, dict):
+            metadata.setdefault("database_type", _LEGACY_DATABASE_TYPE)
+
+    return run

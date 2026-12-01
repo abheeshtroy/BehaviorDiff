@@ -1,0 +1,169 @@
+{
+  "_comment": "A run as stored before the database surface was renamed (category 'postgres', postgres_suppressed, observing_postgres). Captured from a real shop-api demo run; do not update it to the current format.",
+  "manifest_path": "demo/manifests/bench13-double-payment-auth.yaml",
+  "app_name": "shop-api",
+  "result": {
+    "findings": [
+      {
+        "category": "postgres",
+        "workflow_name": null,
+        "step_index": null,
+        "summary": "row inserted into payment_calls",
+        "evidence_base": null,
+        "evidence_target": {
+          "id": "dfa4f95c-3f91-4be2-b96d-0f40528b7f22",
+          "cart_id": "83c80cc8-dc43-44bf-ac1f-9a5a967389ba",
+          "amount": 4500,
+          "status": "approved"
+        },
+        "severity": "added"
+      },
+      {
+        "category": "outbound",
+        "workflow_name": null,
+        "step_index": null,
+        "summary": "outbound call POST /v1/authorize made only by target",
+        "evidence_base": null,
+        "evidence_target": {
+          "method": "POST",
+          "path": "/v1/authorize",
+          "headers": {
+            "Host": "host.docker.internal:60516",
+            "Accept": "*/*",
+            "Accept-Encoding": "gzip, deflate",
+            "Connection": "keep-alive",
+            "User-Agent": "python-httpx/0.29.0",
+            "Content-Length": "32",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "amount": 4500,
+            "currency": "usd"
+          }
+        },
+        "severity": "added"
+      }
+    ],
+    "noise_summary": {
+      "http_suppressed": 2,
+      "postgres_suppressed": 1
+    },
+    "metadata": {
+      "total_workflows": 1,
+      "total_steps": 2,
+      "duration_seconds": 10.56
+    }
+  },
+  "intent": null,
+  "classification": {
+    "classifications": [
+      {
+        "finding_index": 0,
+        "classification": "suspicious",
+        "reasoning": "Card charged on a rejected order",
+        "confidence": 0.9
+      }
+    ],
+    "summary": "One suspicious database change."
+  },
+  "events": [
+    {
+      "stage": "environments_starting",
+      "message": "Building and starting both versions",
+      "timestamp": 1796068555.625185,
+      "data": {
+        "direct": false
+      }
+    },
+    {
+      "stage": "environments_ready",
+      "message": "Environments ready: base http://localhost:60520, target http://localhost:60521",
+      "timestamp": 1796068566.072769,
+      "data": {
+        "base_url": "http://localhost:60520",
+        "target_url": "http://localhost:60521"
+      }
+    },
+    {
+      "stage": "observing_postgres",
+      "message": "Snapshotting 1 table(s) before the workflows run",
+      "timestamp": 1796068566.0728588,
+      "data": {
+        "phase": "before",
+        "tables": [
+          "payment_calls"
+        ]
+      }
+    },
+    {
+      "stage": "workflow_started",
+      "message": "Running workflow: checkout-a-valid-cart",
+      "timestamp": 1796068566.106451,
+      "data": {
+        "name": "checkout-a-valid-cart",
+        "index": 0,
+        "total": 1
+      }
+    },
+    {
+      "stage": "workflow_completed",
+      "message": "Finished workflow: checkout-a-valid-cart (2 step(s))",
+      "timestamp": 1796068566.167422,
+      "data": {
+        "name": "checkout-a-valid-cart",
+        "index": 0,
+        "total": 1,
+        "steps": 2
+      }
+    },
+    {
+      "stage": "workflows_complete",
+      "message": "Ran 1 workflow(s)",
+      "timestamp": 1796068566.167501,
+      "data": {
+        "count": 1
+      }
+    },
+    {
+      "stage": "observing_http",
+      "message": "Comparing HTTP responses",
+      "timestamp": 1796068566.167526,
+      "data": null
+    },
+    {
+      "stage": "observing_postgres",
+      "message": "Snapshotting 1 table(s) after the workflows ran",
+      "timestamp": 1796068566.1676118,
+      "data": {
+        "phase": "after",
+        "tables": [
+          "payment_calls"
+        ]
+      }
+    },
+    {
+      "stage": "observing_outbound",
+      "message": "Comparing 1 outbound service(s)",
+      "timestamp": 1796068566.1899378,
+      "data": {
+        "services": [
+          "payment-provider"
+        ],
+        "only_in_base": 0,
+        "only_in_target": 1
+      }
+    },
+    {
+      "stage": "comparing",
+      "message": "Comparing observations",
+      "timestamp": 1796068566.1899729,
+      "data": null
+    },
+    {
+      "stage": "persisting",
+      "message": "Saving the run",
+      "timestamp": 1796068566.190227,
+      "data": null
+    }
+  ]
+}
