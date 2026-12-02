@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/daa9bcf0-c1a5-44b2-9287-6eba7ca1141c
 
 You point BehaviorDiff at two running versions of the same app (base and target), give it a manifest describing what to test and what to observe, and it tells you exactly what's different — with raw evidence, not assertions.
 
-The observation surface is configured, not assumed. You choose which HTTP routes to exercise, which database tables to snapshot, and which outbound services to mock. Noise (timestamps, UUIDs, row ordering) is suppressed by measurement, not by rules alone.
+The observation surface is configured, not assumed. You choose which HTTP routes to exercise, which database datasets (tables, for Postgres and MySQL) to snapshot, and which outbound services to mock. Noise (timestamps, UUIDs, record ordering) is suppressed by measurement, not by rules alone.
 
 It runs from the CLI or from a web dashboard, which triggers runs, streams their progress live, and keeps every run around to look at afterwards.
 
@@ -49,7 +49,7 @@ Runner (engine/runner.py)
 Observers (engine/observers/)
     │  http.py:     request/response comparison
     │  datastore.py: shared snapshot model, delta-of-deltas diffing
-    │  postgres.py / mysql.py: per-engine snapshot (keys + rows)
+    │  postgres.py / mysql.py: per-engine snapshot (key fields + records)
     │  proxy.py:    outbound call recording and mock responses
     ▼
 Normalizer (engine/normalizer.py)
@@ -137,8 +137,8 @@ $ behaviordiff manifest.yaml \
   [~] http | POST /api/checkout: status 500 -> 400; body changed
       workflow: checkout-with-discount-and-invalid-address, step 2
 
-  [+] database (postgres) | row inserted into carts
-  [-] database (postgres) | row deleted from carts
+  [+] database (postgres) | record inserted into carts
+  [-] database (postgres) | record deleted from carts
 
   Ran 1 workflow(s), 3 step(s) in 0.18s
 ```
@@ -281,18 +281,24 @@ directory relative to the manifest (default `.`); `compare.base_ref` and
 optional JSON bodies and captures. Optional `database` config observes
 Postgres or MySQL tables (`database.type: postgres | mysql`), `outbound` config mocks external HTTP services, and
 `normalize` controls noise suppression. Unknown keys are rejected.
-`database.observe_tables` is optional: omit it (or leave it empty) and every
+The engine describes database state in family-neutral terms, so the same
+manifest and API fit SQL and, later, document or key-value stores: a
+**dataset** is a named group of items (a table), a **record** is one item (a
+row), and its **key fields** identify it (the primary key columns). The
+dashboard shows each engine's native words — table and row for Postgres and
+MySQL — while the manifest, the API and the CLI output use the neutral ones.
+`database.observe_datasets` is optional: omit it (or leave it empty) and every
 user table in the connected database/schema is observed — base tables only, no
 views, nothing from the system catalogs, each version discovering its own. A
-discovered table without a primary key is skipped with a warning, since rows
+discovered table without a primary key is skipped with a warning, since records
 are matched by key; a table you list explicitly without one still fails the
 run. Observing everything reads every row of every table on each snapshot, so
 on a large schema, list the tables that matter.
-Before each after-snapshot the observed tables are read until two consecutive
+Before each after-snapshot the observed datasets are read until two consecutive
 reads match, so writes an app makes after it has answered (a background task, a
 queue consumer) are captured: `database.settle_interval` (default `0.25` s) is
 the wait between reads and `database.settle_timeout` (default `5` s) caps it,
-logging a warning if the tables never went quiet; `settle_timeout: 0` takes a
+logging a warning if the datasets never went quiet; `settle_timeout: 0` takes a
 single snapshot. A write delayed by longer than one interval after the previous
 change is not waited for.
 Capture selectors must name a response-body field, such as `$.cart_id`; whole-response
@@ -468,7 +474,7 @@ manifest is one of the demo ones, and otherwise just doesn't draw those views.
 
 ## Key design decisions
 
-**Manifest-driven.** The engine knows nothing about any specific app. Everything comes from the manifest — start command, healthcheck, database seed, tables to observe, outbound services, workflows. Anything in Docker that speaks HTTP and uses Postgres or MySQL works.
+**Manifest-driven.** The engine knows nothing about any specific app. Everything comes from the manifest — start command, healthcheck, database seed, datasets to observe, outbound services, workflows. Anything in Docker that speaks HTTP and uses Postgres or MySQL works.
 
 **Separate database per version.** Each version gets its own database instance, seeded identically. The engine compares mutation deltas (what each version changed) rather than raw state, so writes from one version never pollute the other's observations.
 
@@ -520,7 +526,7 @@ engine/
   comparator.py        # Unified diff → structured findings
   observers/
     http.py            # HTTP response observation and diffing
-    datastore.py       # Shared Snapshot/DBDiff models, row-level diff, delta-of-deltas
+    datastore.py       # Shared Snapshot/DBDiff models, record-level diff, delta-of-deltas
     postgres.py        # Postgres snapshot: primary keys + rows
     mysql.py           # MySQL snapshot: primary keys + rows
     proxy.py           # Outbound call recording
