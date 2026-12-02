@@ -179,14 +179,33 @@ def health():
     return {"status": "ok"}
 
 
+def resolve_static_file(full_path: str) -> Path | None:
+    """Map a URL path to a file inside the build directory, or None.
+
+    The path comes straight from the URL, so it may carry ``..`` segments
+    (encoded ones included), an absolute-style path, or name a symlink that
+    points out of the build. resolve() normalises all of those, and anything
+    that lands outside DIST_DIR is refused rather than served.
+    """
+    if not full_path:
+        return None
+    root = DIST_DIR.resolve()
+    candidate = (root / full_path).resolve()
+    if not candidate.is_relative_to(root):
+        log.warning("static_path_rejected", path=full_path)
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def serve_spa(full_path: str) -> FileResponse:
+    """Serve the React SPA for any non-API route."""
+    file_path = resolve_static_file(full_path)
+    if file_path is not None:
+        return FileResponse(file_path)
+    return FileResponse(DIST_DIR / "index.html")
+
+
 # Serve React static files if the build exists
 if DIST_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=DIST_DIR / "assets"), name="assets")
-
-    @app.get("/{full_path:path}")
-    def serve_spa(full_path: str):
-        """Serve the React SPA for any non-API route."""
-        file_path = DIST_DIR / full_path
-        if full_path and file_path.is_file():
-            return FileResponse(file_path)
-        return FileResponse(DIST_DIR / "index.html")
+    app.get("/{full_path:path}")(serve_spa)
