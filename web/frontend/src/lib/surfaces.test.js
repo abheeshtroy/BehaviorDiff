@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   categoryBadgeLabel,
   databaseLabel,
+  datastoreVocabulary,
+  findingSummary,
   measuredSuppressed,
   suppressedBreakdown,
   totalSuppressed,
@@ -57,5 +59,39 @@ describe("suppressedBreakdown", () => {
   it("says nothing extra when measurement suppressed nothing, as in runs stored before calibration", () => {
     expect(suppressedBreakdown({ http_suppressed: 2, database_suppressed: 0 })).toBe("");
     expect(suppressedBreakdown(null)).toBe("");
+  });
+});
+
+describe("datastoreVocabulary", () => {
+  it("gives the SQL engines their native table/row words", () => {
+    expect(datastoreVocabulary("postgres")).toEqual({ dataset: "table", record: "row" });
+    expect(datastoreVocabulary("mysql")).toEqual({ dataset: "table", record: "row" });
+  });
+
+  it("falls back to the neutral words for an engine it does not know", () => {
+    expect(datastoreVocabulary("mongo")).toEqual({ dataset: "dataset", record: "record" });
+    expect(datastoreVocabulary(undefined)).toEqual({ dataset: "dataset", record: "record" });
+  });
+});
+
+describe("findingSummary", () => {
+  const database = (summary, database_type) => ({ category: "database", summary, database_type });
+
+  it("shows a SQL engine's database findings in rows", () => {
+    expect(findingSummary(database("record inserted into orders", "postgres"))).toBe("row inserted into orders");
+    expect(findingSummary(database("record deleted from carts", "mysql"))).toBe("row deleted from carts");
+    expect(findingSummary(database("record modified in orders (key={'id': 1})", "postgres")))
+      .toBe("row modified in orders (key={'id': 1})");
+  });
+
+  it("keeps the neutral word for an engine without a vocabulary entry", () => {
+    expect(findingSummary(database("record inserted into orders", undefined))).toBe("record inserted into orders");
+  });
+
+  it("leaves other surfaces and unrecognized summaries as written", () => {
+    expect(findingSummary({ category: "http", summary: "record inserted into nothing" }))
+      .toBe("record inserted into nothing");
+    expect(findingSummary(database("something else entirely", "postgres"))).toBe("something else entirely");
+    expect(findingSummary(null)).toBe("");
   });
 });

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import JsonBlock from "./JsonBlock";
 import { buildSequence, unattributedCount } from "../lib/sequence";
-import { CATEGORY_BADGE, categoryBadgeLabel } from "../lib/surfaces";
+import { CATEGORY_BADGE, categoryBadgeLabel, findingSummary } from "../lib/surfaces";
 
 /**
  * The run in order: what it did, when, and where the two versions parted ways.
@@ -50,7 +50,7 @@ function SequenceRow({ row, open, onToggle }) {
               <span className={`badge ${CATEGORY_BADGE[finding.category] ?? "badge-muted"}`}>
                 {categoryBadgeLabel(finding)}
               </span>
-              <span className="seq-summary">{finding.summary}</span>
+              <span className="seq-summary">{findingSummary(finding)}</span>
               {row.findingCount > 1 && (
                 <span className="seq-more">+{row.findingCount - 1} more</span>
               )}

@@ -3,7 +3,7 @@ import { scenarioForManifest } from "./scenarios";
 /**
  * A readable headline for a stored finding, when we can be sure which one it is.
  *
- * The comparator writes summaries for an operator reading a diff: "row
+ * The comparator writes summaries for an operator reading a diff: "record
  * inserted into payment_calls". For the three demo scenarios, demoData.js
  * already has the same difference described in product terms, so a run of a
  * demo manifest can borrow it.
@@ -37,8 +37,8 @@ export function humanizeFinding(finding, manifestPath) {
 /**
  * A stable identifier for a finding: what changed, how, and to what.
  *
- * Parses the subject back out of the comparator's summary grammar — the table
- * for database rows, "METHOD /path" for HTTP and outbound calls. Anything it
+ * Parses the subject back out of the comparator's summary grammar — the dataset
+ * for database records, "METHOD /path" for HTTP and outbound calls. Anything it
  * cannot parse degrades to "category:severity", which is still a usable key
  * for a scenario that only has one finding of that shape.
  */
@@ -47,8 +47,8 @@ export function findingKey(finding) {
   const base = `${finding.category}:${finding.severity}`;
   const summary = finding.summary ?? "";
 
-  const table = summary.match(/row (?:inserted into|deleted from|modified in) ([^\s(]+)/);
-  if (table) return `${base}:${table[1]}`;
+  const dataset = summary.match(/record (?:inserted into|deleted from|modified in) ([^\s(]+)/);
+  if (dataset) return `${base}:${dataset[1]}`;
 
   const outbound = summary.match(/outbound call ([A-Z]+ \S+) made only by/);
   if (outbound) return `${base}:${outbound[1]}`;

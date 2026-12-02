@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import JsonBlock from "./JsonBlock";
 import { buildTimeline, formatDuration, nearestEvent, positionForEvent } from "../lib/timeline";
-import { CATEGORY_BADGE, categoryBadgeLabel } from "../lib/surfaces";
+import { CATEGORY_BADGE, categoryBadgeLabel, findingSummary } from "../lib/surfaces";
 
 /**
  * The run against a clock, scrubbed like a tape.
@@ -44,7 +44,7 @@ function MarkDetail({ mark }) {
       {finding && (
         <>
           <div className="tl-detail-summary">
-            {finding.summary}
+            {findingSummary(finding)}
             {mark.findingCount > 1 && (
               <span className="tl-detail-more"> +{mark.findingCount - 1} more here</span>
             )}
