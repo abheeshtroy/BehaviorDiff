@@ -408,3 +408,68 @@ def test_streaming_an_unknown_run_id_reaches_the_client_as_4004():
         with tc.websocket_connect("/api/runs/nope/stream") as websocket:
             websocket.receive_json()
     assert excinfo.value.code == WS_UNKNOWN_RUN
+
+
+# --- SPA catch-all containment ----------------------------------------------
+
+
+@pytest.fixture()
+def dist_dir(tmp_path, monkeypatch):
+    """A throwaway build directory, with a secret file beside it to escape to."""
+    import web.api
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><div id='root'></div>")
+    (dist / "favicon.svg").write_text("<svg/>")
+    (tmp_path / "secret.txt").write_text("not for the browser")
+    monkeypatch.setattr(web.api, "DIST_DIR", dist)
+    return dist
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../../etc/passwd",
+        "..%2f..%2fetc%2fpasswd",
+        "/etc/passwd",
+        "../secret.txt",
+    ],
+)
+def test_resolve_static_file_refuses_paths_that_escape_the_build(dist_dir, path):
+    from web.api import resolve_static_file
+
+    assert resolve_static_file(path) is None
+
+
+def test_resolve_static_file_refuses_a_symlink_pointing_out_of_the_build(dist_dir):
+    from web.api import resolve_static_file
+
+    (dist_dir / "leak.txt").symlink_to(dist_dir.parent / "secret.txt")
+    assert resolve_static_file("leak.txt") is None
+
+
+def test_resolve_static_file_returns_a_file_inside_the_build(dist_dir):
+    from web.api import resolve_static_file
+
+    assert resolve_static_file("favicon.svg") == (dist_dir / "favicon.svg").resolve()
+
+
+@pytest.mark.parametrize("path", ["", "assets", "runs/abc123"])
+def test_resolve_static_file_returns_none_for_what_is_not_a_file(dist_dir, path):
+    from web.api import resolve_static_file
+
+    assert resolve_static_file(path) is None
+
+
+def test_serve_spa_serves_a_file_that_exists_in_the_build(dist_dir):
+    from web.api import serve_spa
+
+    assert Path(serve_spa("favicon.svg").path) == (dist_dir / "favicon.svg").resolve()
+
+
+@pytest.mark.parametrize("path", ["runs/abc123", "../secret.txt", "/etc/passwd"])
+def test_serve_spa_falls_back_to_the_shell_for_anything_else(dist_dir, path):
+    from web.api import serve_spa
+
+    assert Path(serve_spa(path).path) == dist_dir / "index.html"
