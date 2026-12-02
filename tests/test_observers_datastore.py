@@ -25,20 +25,20 @@ def test_postgres_observer_is_a_datastore_observer() -> None:
 
 
 def test_shared_diff_runs_without_any_datastore() -> None:
-    before = Snapshot(tables={"orders": [{"id": 1, "status": "pending"}]}, primary_keys={"orders": ["id"]})
-    after = Snapshot(tables={"orders": [{"id": 1, "status": "paid"}]}, primary_keys={"orders": ["id"]})
+    before = Snapshot(datasets={"orders": [{"id": 1, "status": "pending"}]}, key_fields={"orders": ["id"]})
+    after = Snapshot(datasets={"orders": [{"id": 1, "status": "paid"}]}, key_fields={"orders": ["id"]})
 
     result = datastore.diff(before, after)
 
-    [change] = result.tables["orders"].modified
+    [change] = result.datasets["orders"].modified
     assert change.before["status"] == "pending"
     assert change.after["status"] == "paid"
     assert PostgresObserver.diff(before, after) == result
 
 
 def test_postgres_error_still_catches_shared_diff_errors() -> None:
-    before = Snapshot(tables={"orders": []}, primary_keys={"orders": ["id"]})
-    after = Snapshot(tables={"payments": []}, primary_keys={"payments": ["id"]})
+    before = Snapshot(datasets={"orders": []}, key_fields={"orders": ["id"]})
+    after = Snapshot(datasets={"payments": []}, key_fields={"payments": ["id"]})
 
     with pytest.raises(PostgresObserverError):
         datastore.diff(before, after)
@@ -51,24 +51,24 @@ def test_postgres_error_still_catches_shared_diff_errors() -> None:
 class _Fake(DatastoreObserver):
     """A datastore with nothing to discover; subclasses script snapshot()."""
 
-    def list_tables(self) -> list[str]:
+    def list_datasets(self) -> list[str]:
         return []
 
-    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
+    def key_fields(self, datasets: list[str]) -> dict[str, list[str]]:
         return {}
 
 
 class _ScriptedObserver(_Fake):
-    """Returns one scripted table state per read, repeating the last."""
+    """Returns one scripted dataset state per read, repeating the last."""
 
     def __init__(self, states: list[list[dict]]) -> None:
         self.states = states
         self.reads = 0
 
-    def snapshot(self, tables: list[str]) -> Snapshot:
+    def snapshot(self, datasets: list[str]) -> Snapshot:
         state = self.states[min(self.reads, len(self.states) - 1)]
         self.reads += 1
-        return Snapshot(tables={"jobs": state}, primary_keys={"jobs": ["id"]})
+        return Snapshot(datasets={"jobs": state}, key_fields={"jobs": ["id"]})
 
 
 def test_settled_snapshot_waits_for_a_late_write() -> None:
@@ -76,7 +76,7 @@ def test_settled_snapshot_waits_for_a_late_write() -> None:
 
     snapshot = observer.settled_snapshot(["jobs"], timeout_s=5.0, interval_s=0.0)
 
-    assert snapshot.tables["jobs"] == [{"id": 1}]
+    assert snapshot.datasets["jobs"] == [{"id": 1}]
     assert observer.reads == 3
 
 
@@ -88,7 +88,7 @@ def test_settled_snapshot_stops_at_two_matching_reads() -> None:
     assert observer.reads == 2
 
 
-def test_settled_snapshot_ignores_row_order() -> None:
+def test_settled_snapshot_ignores_record_order() -> None:
     observer = _ScriptedObserver([[{"id": 1}, {"id": 2}], [{"id": 2}, {"id": 1}]])
 
     observer.settled_snapshot(["jobs"], timeout_s=5.0, interval_s=0.0)
@@ -101,7 +101,7 @@ def test_settled_snapshot_with_no_timeout_reads_once() -> None:
 
     snapshot = observer.settled_snapshot(["jobs"], timeout_s=0, interval_s=0.1)
 
-    assert snapshot.tables["jobs"] == []
+    assert snapshot.datasets["jobs"] == []
     assert observer.reads == 1
 
 
@@ -112,46 +112,46 @@ def test_settled_snapshot_gives_up_at_the_cap_and_logs_it() -> None:
         def __init__(self) -> None:
             self.reads = 0
 
-        def snapshot(self, tables: list[str]) -> Snapshot:
+        def snapshot(self, datasets: list[str]) -> Snapshot:
             self.reads += 1
-            return Snapshot(tables={"jobs": [{"id": self.reads}]}, primary_keys={"jobs": ["id"]})
+            return Snapshot(datasets={"jobs": [{"id": self.reads}]}, key_fields={"jobs": ["id"]})
 
     observer = _NeverQuiet()
     with capture_logs() as logs:
         snapshot = observer.settled_snapshot(["jobs"], timeout_s=0.2, interval_s=0.05)
 
-    assert snapshot.tables["jobs"] == [{"id": observer.reads}]
+    assert snapshot.datasets["jobs"] == [{"id": observer.reads}]
     assert any("did not settle" in entry["event"] and entry["log_level"] == "warning" for entry in logs)
 
 
 
-# -- discover_tables -----------------------------------------------------------------
+# -- discover_datasets -----------------------------------------------------------------
 
 
 class _Catalog(_Fake):
     def __init__(self, keys: dict[str, list[str]]) -> None:
         self.keys = keys
 
-    def snapshot(self, tables: list[str]) -> Snapshot:
+    def snapshot(self, datasets: list[str]) -> Snapshot:
         raise AssertionError("discovery must not snapshot")
 
-    def list_tables(self) -> list[str]:
+    def list_datasets(self) -> list[str]:
         return sorted(self.keys)
 
-    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
-        return {table: self.keys[table] for table in tables}
+    def key_fields(self, datasets: list[str]) -> dict[str, list[str]]:
+        return {dataset: self.keys[dataset] for dataset in datasets}
 
 
-def test_discover_tables_returns_every_keyed_table() -> None:
-    assert _Catalog({"orders": ["id"], "carts": ["id"]}).discover_tables() == ["carts", "orders"]
+def test_discover_datasets_returns_every_keyed_dataset() -> None:
+    assert _Catalog({"orders": ["id"], "carts": ["id"]}).discover_datasets() == ["carts", "orders"]
 
 
-def test_a_discovered_table_without_a_primary_key_is_skipped_with_a_warning() -> None:
+def test_a_discovered_dataset_without_key_fields_is_skipped_with_a_warning() -> None:
     from structlog.testing import capture_logs
 
     with capture_logs() as logs:
-        tables = _Catalog({"orders": ["id"], "audit_log": []}).discover_tables()
+        datasets = _Catalog({"orders": ["id"], "audit_log": []}).discover_datasets()
 
-    assert tables == ["orders"]
+    assert datasets == ["orders"]
     [warning] = [entry for entry in logs if entry["log_level"] == "warning"]
-    assert warning["tables"] == ["audit_log"]
+    assert warning["datasets"] == ["audit_log"]

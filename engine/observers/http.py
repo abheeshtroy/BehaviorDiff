@@ -109,7 +109,7 @@ class HttpObserver:
 
         Pure function over already-captured observations; matches
         observations by (workflow, step_index), the same way
-        PostgresObserver.diff matches rows by primary key.
+        the datastore diff matches records by key.
         """
         base_by_key = {(o.workflow, o.step_index): o for o in base}
         target_by_key = {(o.workflow, o.step_index): o for o in target}

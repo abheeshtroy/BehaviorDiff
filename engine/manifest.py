@@ -66,10 +66,11 @@ DatabaseType = Literal["postgres", "mysql"]
 class DatabaseConfig(StrictModel):
     type: DatabaseType
     seed: str
-    # Tables to snapshot. Absent or empty observes every user table in the
-    # connected database/schema (see DatastoreObserver.discover_tables).
-    observe_tables: list[str] = Field(default_factory=list)
-    # Before each after-snapshot, the observed tables are read repeatedly until
+    # Datasets (tables, for a SQL engine) to snapshot. Absent or empty observes
+    # every keyed user dataset in the connected database/schema (see
+    # DatastoreObserver.discover_datasets).
+    observe_datasets: list[str] = Field(default_factory=list)
+    # Before each after-snapshot, the observed datasets are read repeatedly until
     # two consecutive reads match, so writes an app makes after answering (a
     # background task, a queue consumer) have landed. settle_interval is the
     # wait between reads — a write that comes later than that after the
@@ -78,12 +79,12 @@ class DatabaseConfig(StrictModel):
     settle_timeout: float = Field(default=5.0, ge=0)
     settle_interval: float = Field(default=0.25, gt=0)
 
-    @field_validator("observe_tables")
+    @field_validator("observe_datasets")
     @classmethod
-    def tables_not_blank(cls, value: list[str]) -> list[str]:
-        for table in value:
-            if not table.strip():
-                raise ValueError("observe_tables entries must not be blank")
+    def datasets_not_blank(cls, value: list[str]) -> list[str]:
+        for dataset in value:
+            if not dataset.strip():
+                raise ValueError("observe_datasets entries must not be blank")
         return value
 
 
@@ -196,7 +197,7 @@ class NormalizeConfig(StrictModel):
     ignore_fields: list[str] = Field(default_factory=list)
     uuid_fields: list[str] = Field(default_factory=list)
     numeric_tolerance: StrictFloat = Field(default=0.0, ge=0.0)
-    ignore_row_order: list[str] = Field(default_factory=list)
+    ignore_record_order: list[str] = Field(default_factory=list)
     # How many times the workflows run against each version, counting the
     # comparison run itself. Fields that vary across those identical runs are
     # nondeterministic and are suppressed alongside ignore_fields. 1 turns

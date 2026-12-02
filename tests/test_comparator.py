@@ -56,8 +56,8 @@ def _http_diffs(workflow_result: WorkflowResult):
     return HttpObserver.diff(base_obs, target_obs)
 
 
-def _snapshot(tables: dict[str, list[dict]], primary_keys: dict[str, list[str]]) -> PostgresSnapshot:
-    return PostgresSnapshot(tables=tables, primary_keys=primary_keys)
+def _snapshot(datasets: dict[str, list[dict]], key_fields: dict[str, list[str]]) -> PostgresSnapshot:
+    return PostgresSnapshot(datasets=datasets, key_fields=key_fields)
 
 
 def _metadata_kwargs() -> dict[str, float | int]:
@@ -170,7 +170,7 @@ def test_wildcard_ignore_pattern_covers_headers() -> None:
 # -- postgres findings ---------------------------------------------------------
 
 
-def test_postgres_row_change_produces_finding() -> None:
+def test_postgres_record_change_produces_finding() -> None:
     before = _snapshot({"orders": [{"id": 1, "status": "pending"}]}, {"orders": ["id"]})
     after = _snapshot({"orders": [{"id": 1, "status": "shipped"}]}, {"orders": ["id"]})
     postgres_diff = PostgresObserver.diff(before, after)
@@ -191,7 +191,7 @@ def test_postgres_row_change_produces_finding() -> None:
     assert finding.evidence_target == {"id": 1, "status": "shipped"}
 
 
-def test_postgres_inserted_and_deleted_rows_produce_findings() -> None:
+def test_postgres_inserted_and_deleted_records_produce_findings() -> None:
     before = _snapshot({"orders": [{"id": 1, "status": "pending"}]}, {"orders": ["id"]})
     after = _snapshot({"orders": [{"id": 2, "status": "pending"}]}, {"orders": ["id"]})
     postgres_diff = PostgresObserver.diff(before, after)
@@ -270,7 +270,7 @@ def test_normalized_fields_do_not_produce_findings() -> None:
     assert result.noise_summary.total_suppressed == 1
 
 
-def test_normalized_uuid_row_change_does_not_produce_finding() -> None:
+def test_normalized_uuid_record_change_does_not_produce_finding() -> None:
     before = _snapshot(
         {"carts": [{"id": 1, "cart_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6"}]},
         {"carts": ["id"]},

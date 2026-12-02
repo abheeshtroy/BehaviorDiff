@@ -16,7 +16,7 @@ Stages, in the order a successful run yields them:
     calibrating                  one extra run of every workflow against both
                                  versions, to measure nondeterminism (one event
                                  per run; none when calibration_runs is 1)
-    observing_database           snapshotting tables (data.phase before/after)
+    observing_database           snapshotting datasets (data.phase before/after)
     workflow_started             one workflow is about to run
     workflow_completed           that workflow finished
     workflows_complete           every workflow has run
@@ -194,7 +194,7 @@ def run_pipeline(
         )
 
         # Each version has its own database, so there's no single "base-state vs
-        # target-state" snapshot to diff directly — the rows live in separate
+        # target-state" snapshot to diff directly — the records live in separate
         # databases entirely. Instead we snapshot each database before and after
         # the workflows run, diff each version against its own seed to get that
         # version's delta, then compare the two deltas. Since both databases were
@@ -211,7 +211,7 @@ def run_pipeline(
         db: _DatabaseObservation | None = None
         if observe_db:
             assert manifest.database is not None
-            db = _resolve_tables(manifest, handles)
+            db = _resolve_datasets(manifest, handles)
 
         # Calibration: run the workflows N-1 extra times against both versions,
         # resetting both to their seeded state after each, then count the
@@ -246,16 +246,16 @@ def run_pipeline(
             assert manifest.database is not None
             yield emit(
                 "observing_database",
-                f"Snapshotting {len(db.all_tables)} table(s) before the workflows run",
+                f"Snapshotting {len(db.all_datasets)} dataset(s) before the workflows run",
                 {
                     "phase": "before",
-                    "tables": db.all_tables,
+                    "datasets": db.all_datasets,
                     "discovered": db.discovered,
                     "database_type": manifest.database.type,
                 },
             )
-            base_db_before = db.observer_class(handles.base_database_dsn).snapshot(db.base_tables)
-            target_db_before = db.observer_class(handles.target_database_dsn).snapshot(db.target_tables)
+            base_db_before = db.observer_class(handles.base_database_dsn).snapshot(db.base_datasets)
+            target_db_before = db.observer_class(handles.target_database_dsn).snapshot(db.target_datasets)
 
         # Run workflows. One shared client across all of them, the same way
         # run_workflows would if it were handed the whole list at once; the
@@ -305,16 +305,16 @@ def run_pipeline(
             assert base_db_before is not None and target_db_before is not None
             yield emit(
                 "observing_database",
-                f"Snapshotting {len(db.all_tables)} table(s) after the workflows ran",
+                f"Snapshotting {len(db.all_datasets)} dataset(s) after the workflows ran",
                 {
                     "phase": "after",
-                    "tables": db.all_tables,
+                    "datasets": db.all_datasets,
                     "discovered": db.discovered,
                     "database_type": manifest.database.type,
                 },
             )
-            base_db_after = _settled(db.observer_class(handles.base_database_dsn), db.base_tables, manifest)
-            target_db_after = _settled(db.observer_class(handles.target_database_dsn), db.target_tables, manifest)
+            base_db_after = _settled(db.observer_class(handles.base_database_dsn), db.base_datasets, manifest)
+            target_db_after = _settled(db.observer_class(handles.target_database_dsn), db.target_datasets, manifest)
             base_delta = db.observer_class.diff(base_db_before, base_db_after)
             target_delta = db.observer_class.diff(target_db_before, target_db_after)
             db_diff = db.observer_class.compare_deltas(base_delta, target_delta, config=manifest.normalize)
@@ -349,7 +349,7 @@ def run_pipeline(
                         workflow: {str(step): sorted(paths) for step, paths in steps.items()}
                         for workflow, steps in instability.http.items()
                     },
-                    "database": {table: sorted(cols) for table, cols in instability.database.items()},
+                    "database": {dataset: sorted(cols) for dataset, cols in instability.database.items()},
                 },
             )
 
@@ -434,40 +434,42 @@ def run_pipeline(
 
 @dataclass(frozen=True)
 class _DatabaseObservation:
-    """Which observer reads the database, and which tables each version observes."""
+    """Which observer reads the database, and which datasets each version observes."""
 
     observer_class: type[DatastoreObserver]
-    base_tables: list[str]
-    target_tables: list[str]
-    # True when the manifest named no tables and these were discovered.
+    base_datasets: list[str]
+    target_datasets: list[str]
+    # True when the manifest named no datasets and these were discovered.
     discovered: bool
 
     @property
-    def all_tables(self) -> list[str]:
-        return sorted(set(self.base_tables) | set(self.target_tables))
+    def all_datasets(self) -> list[str]:
+        return sorted(set(self.base_datasets) | set(self.target_datasets))
 
 
-def _resolve_tables(manifest: Manifest, handles: RunHandles) -> _DatabaseObservation:
-    """The tables to observe: the manifest's list, or every keyed table each version has.
+def _resolve_datasets(manifest: Manifest, handles: RunHandles) -> _DatabaseObservation:
+    """The datasets to observe: the manifest's list, or every keyed dataset each version has.
 
     Discovery runs once, per version, before anything is snapshotted: a
-    migration the target runs on startup can give it a table base doesn't
-    have, and each version must snapshot only tables that exist in its own
-    database. The deltas are compared per table, so a table one side lacks
-    reads as "no change" on that side. Tables a workflow creates mid-run are
-    not discovered.
+    migration the target runs on startup can give it a dataset base doesn't
+    have, and each version must snapshot only datasets that exist in its own
+    database. The deltas are compared per dataset, so a dataset one side
+    lacks reads as "no change" on that side. Datasets a workflow creates
+    mid-run are not discovered.
     """
     assert manifest.database is not None
     observer_class = _datastore_observer(manifest.database.type)
-    if manifest.database.observe_tables:
-        tables = list(manifest.database.observe_tables)
-        return _DatabaseObservation(observer_class, tables, tables, discovered=False)
+    if manifest.database.observe_datasets:
+        datasets = list(manifest.database.observe_datasets)
+        return _DatabaseObservation(observer_class, datasets, datasets, discovered=False)
 
-    base_tables = observer_class(handles.base_database_dsn).discover_tables()
-    target_tables = observer_class(handles.target_database_dsn).discover_tables()
-    if not base_tables and not target_tables:
-        log.warning("database_observation_empty", reason="no keyed user tables were discovered in either database")
-    return _DatabaseObservation(observer_class, base_tables, target_tables, discovered=True)
+    base_datasets = observer_class(handles.base_database_dsn).discover_datasets()
+    target_datasets = observer_class(handles.target_database_dsn).discover_datasets()
+    if not base_datasets and not target_datasets:
+        log.warning(
+            "database_observation_empty", reason="no keyed user datasets were discovered in either database"
+        )
+    return _DatabaseObservation(observer_class, base_datasets, target_datasets, discovered=True)
 
 
 def _observe_once(
@@ -482,8 +484,8 @@ def _observe_once(
     (base_http, target_http, base_delta, target_delta).
     """
     if db is not None:
-        base_before = db.observer_class(handles.base_database_dsn).snapshot(db.base_tables)
-        target_before = db.observer_class(handles.target_database_dsn).snapshot(db.target_tables)
+        base_before = db.observer_class(handles.base_database_dsn).snapshot(db.base_datasets)
+        target_before = db.observer_class(handles.target_database_dsn).snapshot(db.target_datasets)
 
     with httpx.Client() as client:
         workflow_results: list[WorkflowResult] = run_workflows(manifest.workflows, handles, client=client)
@@ -491,8 +493,8 @@ def _observe_once(
 
     if db is None:
         return base_http, target_http, None, None
-    base_after = _settled(db.observer_class(handles.base_database_dsn), db.base_tables, manifest)
-    target_after = _settled(db.observer_class(handles.target_database_dsn), db.target_tables, manifest)
+    base_after = _settled(db.observer_class(handles.base_database_dsn), db.base_datasets, manifest)
+    target_after = _settled(db.observer_class(handles.target_database_dsn), db.target_datasets, manifest)
     return (
         base_http,
         target_http,
@@ -501,11 +503,11 @@ def _observe_once(
     )
 
 
-def _settled(observer: DatastoreObserver, tables: list[str], manifest: Manifest) -> Snapshot:
+def _settled(observer: DatastoreObserver, datasets: list[str], manifest: Manifest) -> Snapshot:
     """An after-snapshot taken once the version's writes have landed (see settled_snapshot)."""
     assert manifest.database is not None
     return observer.settled_snapshot(
-        tables,
+        datasets,
         timeout_s=manifest.database.settle_timeout,
         interval_s=manifest.database.settle_interval,
     )

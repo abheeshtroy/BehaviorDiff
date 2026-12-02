@@ -84,7 +84,7 @@ DEFAULT_SPEC = BENCH_DIR / "spec.yaml"
 # recall — so loading rejects it.
 SHAPES_BY_SURFACE: dict[str, set[str]] = {
     "http": {"status_change", "body_change", "header_change"},
-    "database": {"row_inserted", "row_deleted", "row_modified"},
+    "database": {"record_inserted", "record_deleted", "record_modified"},
     "outbound": {"call_only_in_base", "call_only_in_target", "call_body_differs"},
 }
 
@@ -288,9 +288,9 @@ def finding_shapes(finding: Finding) -> set[str]:
     """
     if finding.category == "database":
         return {
-            "added": {"row_inserted"},
-            "removed": {"row_deleted"},
-            "changed": {"row_modified"},
+            "added": {"record_inserted"},
+            "removed": {"record_deleted"},
+            "changed": {"record_modified"},
         }[finding.severity]
 
     if finding.category == "outbound":
@@ -403,8 +403,8 @@ def run_case(case: Case, calibration_runs: int | None = None) -> CaseResult:
             for workflow, steps in event.data["http"].items():
                 for step, paths in steps.items():
                     print(f"         unstable http {workflow}[{step}]: {', '.join(paths)}")
-            for table, columns in event.data["database"].items():
-                print(f"         unstable database {table}: {', '.join(columns)}")
+            for dataset, columns in event.data["database"].items():
+                print(f"         unstable database {dataset}: {', '.join(columns)}")
         elif event.stage == "done":
             comparison = event.data["models"]["result"]
         elif event.stage == "error":

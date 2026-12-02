@@ -43,7 +43,7 @@ FINDINGS = [
     ),
     Finding(
         category="database",
-        summary="row modified in carts (pk={'id': 1})",
+        summary="record modified in carts (key={'id': 1})",
         evidence_base={"discount_code": "SAVE10"},
         evidence_target={"discount_code": None},
         severity="changed",

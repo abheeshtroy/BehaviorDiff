@@ -63,7 +63,7 @@ def test_mysql_manifest_runs_end_to_end_and_surfaces_the_seeded_mutation(tmp_pat
         yaml.safe_dump(
             {
                 "app": {"name": "mysql-fixture", "start": "python app.py", "port": 8000, "healthcheck": "/health"},
-                "database": {"type": "mysql", "seed": "seed.sql", "observe_tables": ["orders"]},
+                "database": {"type": "mysql", "seed": "seed.sql", "observe_datasets": ["orders"]},
                 "compare": {"base_ref": "main", "target_ref": "bug/pending-status", "repo": "."},
                 "workflows": [
                     {

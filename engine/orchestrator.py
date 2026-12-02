@@ -9,10 +9,10 @@ so cleanup() can tear it all back down, even if setup fails partway
 through.
 
 Each version gets its own database. Sharing one would let the two versions
-write over each other's rows, so a difference in the final state could not
+write over each other's records, so a difference in the final state could not
 be attributed to either version. Separate databases also mean both sides
-start from the same sequence values, so corresponding rows get the same
-generated ids and can be matched by primary key when diffing.
+start from the same sequence values, so corresponding records get the same
+generated ids and can be matched by key when diffing.
 """
 
 from __future__ import annotations
@@ -169,7 +169,7 @@ class Orchestrator:
 
         Calibration runs the same workflows several times and needs every run
         to begin from the same place; otherwise state one run leaves behind
-        (sequence values, decremented stock, rows a later step reads) reads as
+        (sequence values, decremented stock, records a later step reads) reads as
         nondeterminism in the next. So: stop both apps, drop and recreate each
         database and run the seed again, forget what the proxies recorded, and
         start the apps again, which also discards any in-process state.

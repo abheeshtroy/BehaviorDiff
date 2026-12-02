@@ -62,7 +62,7 @@ def test_composite_primary_key_keeps_ordinal_order(monkeypatch: pytest.MonkeyPat
 
     snapshot = MySQLObserver(DSN).snapshot(["cart_items"])
 
-    assert snapshot.primary_keys == {"cart_items": ["cart_id", "sku"]}
+    assert snapshot.key_fields == {"cart_items": ["cart_id", "sku"]}
 
 
 def test_snapshot_raises_when_table_has_no_primary_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,7 +75,7 @@ def test_snapshot_raises_when_table_has_no_primary_key(monkeypatch: pytest.Monke
 # -- snapshot shape ---------------------------------------------------------------
 
 
-def test_snapshot_reads_rows_and_primary_keys_into_a_shared_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_snapshot_reads_records_and_key_fields_into_a_shared_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     orders_pk = _mock_cursor([{"COLUMN_NAME": "id"}])
     orders_rows = _mock_cursor([{"id": 1, "status": "pending"}, {"id": 2, "status": "paid"}])
     payments_pk = _mock_cursor([{"COLUMN_NAME": "id"}])
@@ -86,11 +86,11 @@ def test_snapshot_reads_rows_and_primary_keys_into_a_shared_snapshot(monkeypatch
     snapshot = MySQLObserver(DSN).snapshot(["orders", "payments"])
 
     assert isinstance(snapshot, Snapshot)
-    assert snapshot.tables == {
+    assert snapshot.datasets == {
         "orders": [{"id": 1, "status": "pending"}, {"id": 2, "status": "paid"}],
         "payments": [],
     }
-    assert snapshot.primary_keys == {"orders": ["id"], "payments": ["id"]}
+    assert snapshot.key_fields == {"orders": ["id"], "payments": ["id"]}
     kwargs = connect.call_args.kwargs
     assert kwargs["host"] == "localhost"
     assert kwargs["port"] == 33306
@@ -119,12 +119,12 @@ def test_snapshot_wraps_driver_errors(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_mysql_snapshots_feed_the_shared_diff_unchanged() -> None:
     assert issubclass(MySQLObserver, DatastoreObserver)
     assert issubclass(MySQLObserverError, DatastoreObserverError)
-    before = Snapshot(tables={"orders": [{"id": 1, "status": "pending"}]}, primary_keys={"orders": ["id"]})
-    after = Snapshot(tables={"orders": [{"id": 1, "status": "paid"}]}, primary_keys={"orders": ["id"]})
+    before = Snapshot(datasets={"orders": [{"id": 1, "status": "pending"}]}, key_fields={"orders": ["id"]})
+    after = Snapshot(datasets={"orders": [{"id": 1, "status": "paid"}]}, key_fields={"orders": ["id"]})
 
-    [change] = MySQLObserver.diff(before, after).tables["orders"].modified
+    [change] = MySQLObserver.diff(before, after).datasets["orders"].modified
 
-    assert change.primary_key == {"id": 1}
+    assert change.key == {"id": 1}
 
 
 # -- helpers -----------------------------------------------------------------------
@@ -158,14 +158,14 @@ def test_parse_dsn_rejects_unusable_dsns(dsn: str) -> None:
 
 
 
-# -- list_tables / primary_keys ------------------------------------------------------
+# -- list_datasets / key_fields ------------------------------------------------------
 
 
-def test_list_tables_reads_base_tables_of_the_connected_database(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_list_datasets_reads_base_tables_of_the_connected_database(monkeypatch: pytest.MonkeyPatch) -> None:
     cursor = _mock_cursor([{"TABLE_NAME": "products"}, {"TABLE_NAME": "stock"}])
     monkeypatch.setattr(mysql_module.pymysql, "connect", MagicMock(return_value=_mock_conn(cursor)))
 
-    tables = MySQLObserver(DSN).list_tables()
+    tables = MySQLObserver(DSN).list_datasets()
 
     assert tables == ["products", "stock"]
     query = cursor.execute.call_args.args[0]
@@ -173,8 +173,8 @@ def test_list_tables_reads_base_tables_of_the_connected_database(monkeypatch: py
     assert "TABLE_TYPE = 'BASE TABLE'" in query
 
 
-def test_mysql_primary_keys_reports_an_empty_key_for_a_keyless_table(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mysql_key_fields_reports_an_empty_key_for_a_keyless_table(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = _mock_conn(_mock_cursor([{"COLUMN_NAME": "id"}]), _mock_cursor([]))
     monkeypatch.setattr(mysql_module.pymysql, "connect", MagicMock(return_value=conn))
 
-    assert MySQLObserver(DSN).primary_keys(["stock", "log"]) == {"stock": ["id"], "log": []}
+    assert MySQLObserver(DSN).key_fields(["stock", "log"]) == {"stock": ["id"], "log": []}

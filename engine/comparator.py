@@ -3,7 +3,7 @@
 Each observer (http, postgres, proxy) already knows how to diff its own kind
 of observation; this module doesn't re-derive those diffs. Its job is to
 turn each observer's diff output into Finding objects with consistent
-shape, applying the normalizer to HTTP bodies and Postgres row values along
+shape, applying the normalizer to HTTP bodies and database record values along
 the way so that noise (ignored fields, UUIDs, floating-point jitter) doesn't
 surface as a finding. Response headers aren't walked by the normalizer, but the
 manifest's ignore_fields still applies to them under the path "headers.<name>".
@@ -11,7 +11,7 @@ manifest's ignore_fields still applies to them under the path "headers.<name>".
 Suppression has two inputs. The manifest's rules (NormalizeConfig) are applied
 first. Then, when calibration measured them, fields shown to vary across
 identical runs of one version (engine/calibration.py's MeasuredInstability)
-are set aside for the step or table they were measured in: a difference that
+are set aside for the step or dataset they were measured in: a difference that
 only touches nondeterministic fields is noise, never a finding. Without a
 measurement the comparison is rules-only.
 
@@ -33,7 +33,7 @@ from engine.calibration import MeasuredInstability, differs_outside
 from engine.manifest import DatabaseType, NormalizeConfig
 from engine.normalizer import Normalizer, is_ignored_field
 from engine.observers.http import HttpDiff
-from engine.observers.datastore import DBDiff, RowChange
+from engine.observers.datastore import DBDiff, RecordChange
 from engine.observers.proxy import OutboundCall, OutboundCallDiff
 
 log = structlog.get_logger(__name__)
@@ -55,7 +55,7 @@ class Finding(BaseModel):
     evidence_base: Any = None
     evidence_target: Any = None
     severity: FindingSeverity
-    # Set on database findings only: the concrete engine the rows came from.
+    # Set on database findings only: the concrete engine the records came from.
     database_type: DatabaseType | None = None
 
 
@@ -165,15 +165,15 @@ def _compare_http(diff: HttpDiff, config: NormalizeConfig, unstable: set[str]) -
 
 
 def _compare_database_modified(
-    table: str,
-    row_change: RowChange,
+    dataset: str,
+    record_change: RecordChange,
     config: NormalizeConfig,
     database_type: DatabaseType,
     unstable_columns: set[str],
 ) -> tuple[Finding | None, bool]:
-    """The row's finding, or None when it was noise; the flag says measurement suppressed it."""
-    normalized_before = _normalize_independently(row_change.before, config)
-    normalized_after = _normalize_independently(row_change.after, config)
+    """The record's finding, or None when it was noise; the flag says measurement suppressed it."""
+    normalized_before = _normalize_independently(record_change.before, config)
+    normalized_after = _normalize_independently(record_change.after, config)
     if normalized_before == normalized_after:
         return None, False
     if unstable_columns and not differs_outside(normalized_before, normalized_after, unstable_columns):
@@ -181,9 +181,9 @@ def _compare_database_modified(
 
     finding = Finding(
         category="database",
-        summary=f"row modified in {table} (pk={row_change.primary_key})",
-        evidence_base=row_change.before,
-        evidence_target=row_change.after,
+        summary=f"record modified in {dataset} (key={record_change.key})",
+        evidence_base=record_change.before,
+        evidence_target=record_change.after,
         severity="changed",
         database_type=database_type,
     )
@@ -198,32 +198,32 @@ def _compare_database(
     suppressed = 0
     measured_suppressed = 0
 
-    for table, table_diff in diff.tables.items():
-        for row in table_diff.inserted:
+    for dataset, dataset_diff in diff.datasets.items():
+        for record in dataset_diff.inserted:
             findings.append(
                 Finding(
                     category="database",
-                    summary=f"row inserted into {table}",
+                    summary=f"record inserted into {dataset}",
                     evidence_base=None,
-                    evidence_target=row,
+                    evidence_target=record,
                     severity="added",
                     database_type=database_type,
                 )
             )
-        for row in table_diff.deleted:
+        for record in dataset_diff.deleted:
             findings.append(
                 Finding(
                     category="database",
-                    summary=f"row deleted from {table}",
-                    evidence_base=row,
+                    summary=f"record deleted from {dataset}",
+                    evidence_base=record,
                     evidence_target=None,
                     severity="removed",
                     database_type=database_type,
                 )
             )
-        for row_change in table_diff.modified:
+        for record_change in dataset_diff.modified:
             finding, by_measurement = _compare_database_modified(
-                table, row_change, config, database_type, instability.database_columns(table)
+                dataset, record_change, config, database_type, instability.database_columns(dataset)
             )
             if finding is None:
                 suppressed += 1
