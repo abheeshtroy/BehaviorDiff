@@ -254,6 +254,22 @@ SCENARIOS = (
         subject="orders: sort the imports",
         body="Alphabetical, like the rest of the modules.",
     ),
+    # The noise/ pair is the calibration case. Both branches answer checkout
+    # with a random confirmation code that no normalize rule covers; the second
+    # only renames a local on top of the first, so comparing the two has no
+    # behavioral difference — the code differs on every run, by design.
+    Scenario(
+        branch="noise/confirmation-code",
+        overlay="noise-confirmation-code",
+        subject="checkout: hand back a confirmation code",
+        body="Support asks customers for something short to quote; an order id is not that.",
+    ),
+    Scenario(
+        branch="noise/confirmation-code-rename",
+        overlay="noise-confirmation-code-rename",
+        subject="checkout: name the cart row for what it holds",
+        body="Same rename as noop/rename-internal-var, on top of the confirmation code.",
+    ),
 )
 
 # The MySQL app's scenarios. Overlays still live in demo/variants/, prefixed

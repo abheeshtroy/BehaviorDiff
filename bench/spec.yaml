@@ -1,7 +1,11 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Fifteen seeded regressions and three controls — fourteen regressions on the
-# Postgres-backed shop-api, one on the MySQL-backed stock-api. Each case names a manifest,
+# Fifteen seeded regressions, three controls, and one calibration case —
+# fourteen regressions on the Postgres-backed shop-api, one on the MySQL-backed
+# stock-api. The calibration case (the last) has noise no normalize rule
+# covers and sets `requires_measured_suppression: true`: it passes only when
+# calibration measured that noise and suppressed it, and reports a false
+# positive under --calibration-runs 1. Each case names a manifest,
 # a human label, and the findings the engine is expected to produce. Manifest
 # paths are relative to the repository root. Run it with:
 #
@@ -156,3 +160,15 @@ cases:
       - surface: database
         database_type: mysql
         type: row_modified   # base took 2 off inventory.on_hand, target took none
+
+  # -- Calibration: noise no rule covers ------------------------------------
+
+  # Both versions return a random, non-UUID confirmation_code that the
+  # manifest's normalize rules don't mention, and nothing else differs. With
+  # calibration on, the field is measured as unstable and suppressed; without
+  # it (--calibration-runs 1) this case reports a false positive and fails —
+  # the one case where N=1 and N>=2 legitimately differ.
+  - manifest: demo/manifests/bench19-unruled-noise.yaml
+    label: "Calibration: a random code no rule covers is measured as noise"
+    expected: []
+    requires_measured_suppression: true

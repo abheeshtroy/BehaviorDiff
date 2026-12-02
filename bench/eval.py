@@ -7,7 +7,7 @@ containers, a real database and the real comparator — matches the findings it
 got against the ones the spec expects, and reports precision and recall over
 the whole set.
 
-    python bench/eval.py             # all 18 cases
+    python bench/eval.py             # all 19 cases
     python bench/eval.py --case 7    # one case, by its number in the spec
     python bench/eval.py --calibration-runs 1   # every case without calibration
 
@@ -32,6 +32,12 @@ scores as a false positive. From there:
 The three control cases expect nothing at all; they are what keeps precision
 honest, since a tool that reports a difference for a renamed variable is one
 nobody will keep reading.
+
+Case 19 also expects nothing, but its versions return a random value no
+normalize rule covers, so only calibration's measurement keeps it quiet. Its
+spec entry sets requires_measured_suppression, so it passes only when that
+measurement suppressed something; under --calibration-runs 1 it reports a
+false positive and fails, by design.
 
 Every case runs the full pipeline, which persists its run to the dashboard
 store like any other run — a benchmark pass leaves 18 runs behind there.
@@ -126,6 +132,9 @@ class Case:
     manifest: Path
     label: str
     expected: tuple[ExpectedFinding, ...]
+    # The case is only right if calibration's measurement suppressed something:
+    # its noise is one no normalize rule covers.
+    requires_measured_suppression: bool = False
 
 
 @dataclass
@@ -150,8 +159,18 @@ class CaseResult:
         return len(self.matched)
 
     @property
+    def measurement_missing(self) -> bool:
+        """The case needs calibration to have suppressed noise, and it suppressed none."""
+        return self.case.requires_measured_suppression and self.measured_suppressed == 0
+
+    @property
     def passed(self) -> bool:
-        return self.error is None and not self.false_positives and not self.false_negatives
+        return (
+            self.error is None
+            and not self.false_positives
+            and not self.false_negatives
+            and not self.measurement_missing
+        )
 
 
 # -- the spec ---------------------------------------------------------------
@@ -182,6 +201,13 @@ def load_spec(path: Path) -> list[Case]:
         if not isinstance(label, str) or not label:
             raise BenchError(f"{where}: 'label' must be a non-empty string")
 
+        unknown = set(entry) - {"manifest", "label", "expected", "requires_measured_suppression"}
+        if unknown:
+            raise BenchError(f"{where}: unknown keys {sorted(unknown)}")
+        requires_measured = entry.get("requires_measured_suppression", False)
+        if not isinstance(requires_measured, bool):
+            raise BenchError(f"{where}: 'requires_measured_suppression' must be true or false")
+
         expected_raw = entry.get("expected")
         if expected_raw is None or not isinstance(expected_raw, list):
             raise BenchError(f"{where}: 'expected' must be a list (use [] for a control)")
@@ -198,6 +224,7 @@ def load_spec(path: Path) -> list[Case]:
                 manifest=manifest_path,
                 label=label,
                 expected=tuple(_parse_expected(item, where, position) for position, item in enumerate(expected_raw, 1)),
+                requires_measured_suppression=requires_measured,
             )
         )
 
@@ -417,6 +444,11 @@ def print_case_result(result: CaseResult) -> None:
         print(f"         unexpected [{finding.category}/{shapes}]: {finding.summary}")
     for expectation in result.false_negatives:
         print(f"         missing {expectation}" + (f" ({expectation.note})" if expectation.note else ""))
+    if result.measurement_missing:
+        print(
+            f"         calibration suppressed nothing (N={result.calibration_runs}); "
+            "this case's noise is covered by no rule, so it needs N >= 2"
+        )
     print(flush=True)
 
 
