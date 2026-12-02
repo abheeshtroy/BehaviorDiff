@@ -694,7 +694,7 @@ class Orchestrator:
 
     def _safe_remove_container(self, container: Container) -> None:
         try:
-            container.remove(force=True)
+            container.remove(force=True, v=True)
         except NotFound:
             pass
         except (APIError, DockerException) as exc:

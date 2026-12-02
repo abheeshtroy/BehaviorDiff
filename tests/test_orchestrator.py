@@ -253,8 +253,8 @@ class TestFailureModes:
 
         # Both databases are started before either is waited on, so both
         # must be torn down even though only the first one was checked.
-        base_pg.remove.assert_called_once_with(force=True)
-        target_pg.remove.assert_called_once_with(force=True)
+        base_pg.remove.assert_called_once_with(force=True, v=True)
+        target_pg.remove.assert_called_once_with(force=True, v=True)
         client.networks.create.return_value.remove.assert_called_once()
 
     def test_healthcheck_timeout_raises_and_cleans_up(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -271,8 +271,8 @@ class TestFailureModes:
         with pytest.raises(OrchestratorError, match="healthcheck"):
             orch.start()
 
-        base_container.remove.assert_called_once_with(force=True)
-        target_container.remove.assert_called_once_with(force=True)
+        base_container.remove.assert_called_once_with(force=True, v=True)
+        target_container.remove.assert_called_once_with(force=True, v=True)
         assert client.images.remove.call_count == 2
         client.networks.create.return_value.remove.assert_called_once()
 
@@ -586,8 +586,8 @@ class TestCleanup:
 
         orch.cleanup()
 
-        container_a.remove.assert_called_once_with(force=True)
-        container_b.remove.assert_called_once_with(force=True)
+        container_a.remove.assert_called_once_with(force=True, v=True)
+        container_b.remove.assert_called_once_with(force=True, v=True)
         assert client.images.remove.call_count == 2
         network.remove.assert_called_once()
 
@@ -609,7 +609,7 @@ class TestCleanup:
 
         orch.cleanup()
 
-        container.remove.assert_called_once_with(force=True)
+        container.remove.assert_called_once_with(force=True, v=True)
 
 
 # -- database type dispatch ------------------------------------------------------
