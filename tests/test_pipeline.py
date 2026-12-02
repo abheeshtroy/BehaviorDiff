@@ -34,8 +34,13 @@ TARGET_DSN = "postgresql://u:p@localhost:5434/db"
 # -- fixtures and builders --------------------------------------------------
 
 
-def _manifest_dict(*, with_database: bool = False, workflows: int = 1) -> dict[str, Any]:
+def _manifest_dict(
+    *, with_database: bool = False, workflows: int = 1, calibration_runs: int = 1
+) -> dict[str, Any]:
+    # calibration_runs defaults to 1 here, one run per version, so a test that
+    # isn't about calibration sees the single-run stage stream.
     data: dict[str, Any] = {
+        "normalize": {"calibration_runs": calibration_runs},
         "app": {
             "name": "shop-api",
             "start": "uvicorn app.main:app --host 0.0.0.0 --port 8000",
@@ -232,8 +237,10 @@ def test_postgres_is_observed_before_and_after_the_workflows(patched: _Patched) 
     ]
     phases = [e.data["phase"] for e in events if e.stage == "observing_database"]
     assert phases == ["before", "after"]
-    # One snapshot per version per phase, and the deltas are what gets compared.
-    assert observer_class.return_value.snapshot.call_count == 4
+    # One snapshot per version per phase — the after one settled — and the
+    # deltas are what gets compared.
+    assert observer_class.return_value.snapshot.call_count == 2
+    assert observer_class.return_value.settled_snapshot.call_count == 2
     assert patched.compare.call_args.kwargs["database_diff"] is observer_class.compare_deltas.return_value
 
 
@@ -250,7 +257,8 @@ def test_a_mysql_manifest_is_observed_by_the_mysql_observer(patched: _Patched) -
     ):
         list(run_pipeline(parse_manifest(data)))
 
-    assert mysql_class.return_value.snapshot.call_count == 4
+    assert mysql_class.return_value.snapshot.call_count == 2
+    assert mysql_class.return_value.settled_snapshot.call_count == 2
     mysql_class.assert_any_call(BASE_DSN)
     mysql_class.assert_any_call(TARGET_DSN)
     postgres_class.assert_not_called()
@@ -684,3 +692,238 @@ def test_one_http_client_is_shared_across_workflows(patched: _Patched) -> None:
 
     clients = {id(call.kwargs["client"]) for call in patched.run_workflows.call_args_list}
     assert len(clients) == 1
+
+
+# -- calibration -------------------------------------------------------------
+
+
+def _varying_runs(bodies: list[Any]) -> MagicMock:
+    """A runner whose Nth call answers both versions with bodies[N]."""
+    calls = iter(bodies)
+
+    def run(workflows, handles, client=None):  # noqa: ANN001, ANN202 - mirrors run_workflows
+        body = next(calls)
+        response = ResponseCapture(status_code=200, headers={}, body=body, latency_ms=1.0)
+        return [
+            WorkflowResult(
+                name=workflow.name,
+                steps=[StepResult(method="GET", path="/health", base_response=response, target_response=response)],
+            )
+            for workflow in workflows
+        ]
+
+    return MagicMock(side_effect=run)
+
+
+def test_calibration_runs_one_is_today_s_single_run(patched: _Patched) -> None:
+    events = list(run_pipeline(_manifest(calibration_runs=1)))
+
+    assert not [s for s in _stages(events) if s.startswith("calibrat")]
+    patched.orchestrator.reset.assert_not_called()
+    assert patched.run_workflows.call_count == 1
+    assert patched.compare.call_args.kwargs["instability"] is None
+
+
+def test_calibration_runs_the_workflows_n_times_per_version(patched: _Patched) -> None:
+    patched.orchestrator.reset.return_value = _handles()
+
+    events = list(run_pipeline(_manifest(calibration_runs=3)))
+
+    assert _stages(events) == [
+        "environments_starting",
+        "environments_ready",
+        "calibrating",
+        "calibrating",
+        "workflow_started",
+        "workflow_completed",
+        "workflows_complete",
+        "observing_http",
+        "calibration_complete",
+        "comparing",
+        "persisting",
+        "done",
+    ]
+    assert [e.data["run"] for e in events if e.stage == "calibrating"] == [1, 2]
+    # Two calibration runs plus the comparison run, each from a reset state.
+    assert patched.run_workflows.call_count == 3
+    assert patched.orchestrator.reset.call_count == 2
+    complete = _only(events, "calibration_complete")
+    assert complete.data["runs"] == 3
+    assert complete.data["unstable_fields"] == 0
+
+
+def test_fields_that_vary_across_runs_reach_the_comparator_as_measured_noise(patched: _Patched) -> None:
+    patched.orchestrator.reset.return_value = _handles()
+    patched.run_workflows.side_effect = _varying_runs(
+        [{"ok": True, "nonce": 1}, {"ok": True, "nonce": 2}, {"ok": True, "nonce": 3}]
+    ).side_effect
+
+    events = list(run_pipeline(_manifest(calibration_runs=3)))
+
+    instability = patched.compare.call_args.kwargs["instability"]
+    assert instability.runs == 3
+    assert instability.http_paths("workflow-0", 0) == {"body.nonce"}
+    assert _only(events, "calibration_complete").data["http"] == {"workflow-0": {"0": ["body.nonce"]}}
+
+
+def test_the_comparison_run_uses_the_handles_from_the_last_reset(patched: _Patched) -> None:
+    reset_handles = RunHandles(
+        base_url="http://base.reset", target_url="http://target.reset",
+        base_database_dsn=None, target_database_dsn=None,
+    )
+    patched.orchestrator.reset.return_value = reset_handles
+
+    list(run_pipeline(_manifest(calibration_runs=2)))
+
+    assert patched.run_workflows.call_args.args[1] is reset_handles
+
+
+def test_calibration_observes_the_database_on_every_run(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    patched.orchestrator.reset.return_value = _handles(with_dsns=True)
+    observer_class = MagicMock()
+    observer_class.diff.return_value = pipeline_module.DBDiff(tables={})
+
+    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+        list(run_pipeline(_manifest(with_database=True, calibration_runs=3)))
+
+    # Before and after (settled), per version, per run.
+    assert observer_class.return_value.snapshot.call_count == 6
+    assert observer_class.return_value.settled_snapshot.call_count == 6
+
+
+def test_attached_runs_skip_calibration_and_say_so(patched: _Patched) -> None:
+    events = list(
+        run_pipeline(_manifest(calibration_runs=3), base_url=BASE_URL, target_url=TARGET_URL)
+    )
+
+    skipped = _only(events, "calibration_skipped")
+    assert skipped.data["calibration_runs"] == 3
+    assert "calibrating" not in _stages(events)
+    assert patched.run_workflows.call_count == 1
+    assert patched.compare.call_args.kwargs["instability"] is None
+
+
+def test_a_failed_reset_ends_the_run_and_tears_down(patched: _Patched) -> None:
+    patched.orchestrator.reset.side_effect = OrchestratorError("failed to recreate base postgres database")
+
+    events = list(run_pipeline(_manifest(calibration_runs=3)))
+
+    assert events[-1].stage == "error"
+    assert events[-1].data["error_type"] == "OrchestratorError"
+    patched.orchestrator.cleanup.assert_called_once()
+
+
+# -- settling before the after-snapshot ----------------------------------------
+
+
+class _LiveTable(pipeline_module.DatastoreObserver):
+    """A datastore whose one table is a shared list, so a test can write to it late."""
+
+    rows: list[dict[str, Any]] = []
+
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+
+    def list_tables(self) -> list[str]:
+        return ["jobs"]
+
+    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
+        return {table: ["id"] for table in tables}
+
+    def snapshot(self, tables: list[str]) -> Any:
+        return pipeline_module.Snapshot(
+            tables={table: [dict(row) for row in self.rows] for table in tables},
+            primary_keys={table: ["id"] for table in tables},
+        )
+
+
+def test_a_write_landing_after_the_workflow_returns_is_captured(patched: _Patched) -> None:
+    import threading
+
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    _LiveTable.rows = []
+    late_write = threading.Timer(0.3, lambda: _LiveTable.rows.append({"id": 1, "status": "fulfilled"}))
+    original = patched.run_workflows.side_effect
+
+    def run_then_write_later(workflows, handles, client=None):  # noqa: ANN001, ANN202
+        # The app has answered; its background job writes 300ms later.
+        late_write.start()
+        return original(workflows, handles, client=client)
+
+    patched.run_workflows.side_effect = run_then_write_later
+    data = _manifest_dict(with_database=True)
+    data["database"].update({"observe_tables": ["jobs"], "settle_timeout": 3.0, "settle_interval": 0.2})
+
+    with patch.object(pipeline_module, "PostgresObserver", _LiveTable):
+        list(run_pipeline(parse_manifest(data)))
+    late_write.join()
+
+    db_diff = patched.compare.call_args.kwargs["database_diff"]
+    assert db_diff.tables["jobs"].inserted == [{"id": 1, "status": "fulfilled"}]
+
+
+
+# -- table discovery ---------------------------------------------------------------
+
+
+def _discovering_observer(tables_by_dsn: dict[str, list[str]]) -> MagicMock:
+    """An observer class whose instances discover the given tables for their dsn."""
+
+    def make(dsn: str) -> MagicMock:
+        instance = MagicMock()
+        instance.discover_tables.return_value = tables_by_dsn[dsn]
+        return instance
+
+    observer_class = MagicMock(side_effect=make)
+    observer_class.diff.return_value = pipeline_module.DBDiff(tables={})
+    return observer_class
+
+
+def test_a_manifest_without_observe_tables_observes_every_discovered_table(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    data = _manifest_dict(with_database=True)
+    del data["database"]["observe_tables"]
+    observer_class = _discovering_observer({BASE_DSN: ["carts", "orders"], TARGET_DSN: ["carts", "orders"]})
+
+    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+        events = list(run_pipeline(parse_manifest(data)))
+
+    before = [e for e in events if e.stage == "observing_database"][0]
+    assert before.data["tables"] == ["carts", "orders"]
+    assert before.data["discovered"] is True
+
+
+def test_each_version_snapshots_only_the_tables_it_has(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    data = _manifest_dict(with_database=True)
+    data["database"]["observe_tables"] = []
+    instances: dict[str, MagicMock] = {}
+    tables_by_dsn = {BASE_DSN: ["orders"], TARGET_DSN: ["orders", "refunds"]}
+
+    def make(dsn: str) -> MagicMock:
+        instance = instances.setdefault(dsn, MagicMock())
+        instance.discover_tables.return_value = tables_by_dsn[dsn]
+        return instance
+
+    observer_class = MagicMock(side_effect=make)
+    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+        events = list(run_pipeline(parse_manifest(data)))
+
+    assert instances[BASE_DSN].snapshot.call_args.args[0] == ["orders"]
+    assert instances[TARGET_DSN].snapshot.call_args.args[0] == ["orders", "refunds"]
+    assert instances[TARGET_DSN].settled_snapshot.call_args.args[0] == ["orders", "refunds"]
+    before = [e for e in events if e.stage == "observing_database"][0]
+    assert before.data["tables"] == ["orders", "refunds"]
+
+
+def test_listed_tables_are_used_as_given_without_discovery(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    observer_class = MagicMock()
+
+    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+        events = list(run_pipeline(_manifest(with_database=True)))
+
+    observer_class.return_value.discover_tables.assert_not_called()
+    assert observer_class.return_value.snapshot.call_args.args[0] == ["carts", "orders"]
+    assert [e for e in events if e.stage == "observing_database"][0].data["discovered"] is False

@@ -1,5 +1,5 @@
 import { buildGrid, RUN_LEVEL } from "../lib/blastRadius";
-import { totalSuppressed } from "../lib/surfaces";
+import { totalSuppressed, suppressedBreakdown } from "../lib/surfaces";
 
 /**
  * Where a change landed: every workflow that produced a difference, against
@@ -32,7 +32,8 @@ function Cell({ count }) {
 
 export default function BlastRadiusGrid({ findings = [], noiseSummary = null, totalWorkflows = null }) {
   const suppressed = totalSuppressed(noiseSummary);
-  const suppressedNote = `${suppressed} differences suppressed by normalization`;
+  const breakdown = suppressedBreakdown(noiseSummary);
+  const suppressedNote = `${suppressed} differences suppressed by normalization${breakdown ? ` (${breakdown})` : ""}`;
 
   if (findings.length === 0) {
     return (

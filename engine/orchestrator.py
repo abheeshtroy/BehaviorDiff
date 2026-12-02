@@ -122,6 +122,7 @@ class Orchestrator:
         self._target_db_container: Container | None = None
         self._target_db_host_port: int | None = None
         self._containers: list[Container] = []
+        self._app_containers: dict[str, Container] = {}
         self._images: list[str] = []
         self._workdirs: list[Path] = []
         self._base_proxy_observers: list[ProxyObserver] = []
@@ -137,9 +138,6 @@ class Orchestrator:
         try:
             self._create_network()
 
-            base_db_dsn: str | None = None
-            target_db_dsn: str | None = None
-
             if self.manifest.database is not None:
                 # Start both before waiting on either, so the two boots overlap.
                 self._base_db_container, self._base_db_host_port = self._start_database("base")
@@ -149,34 +147,83 @@ class Orchestrator:
                     self._wait_for_database(label)
                     self._seed_database(label)
 
-                base_db_dsn = self._database_dsn(host=_LOOPBACK, port=self._base_db_host_port)
-                target_db_dsn = self._database_dsn(host=_LOOPBACK, port=self._target_db_host_port)
-
             # Before the apps, so their environment can name the proxy ports.
             self._start_proxies()
 
-            base_container, base_port = self._start_app("base", self.manifest.compare.base_ref)
-            target_container, target_port = self._start_app("target", self.manifest.compare.target_ref)
+            self._app_containers["base"], _ = self._start_app("base", self.manifest.compare.base_ref)
+            self._app_containers["target"], _ = self._start_app("target", self.manifest.compare.target_ref)
 
-            base_url = f"http://localhost:{base_port}"
-            target_url = f"http://localhost:{target_port}"
+            handles = self._handles()
+            self._wait_for_health("base", self._app_containers["base"], handles.base_url)
+            self._wait_for_health("target", self._app_containers["target"], handles.target_url)
 
-            self._wait_for_health("base", base_container, base_url)
-            self._wait_for_health("target", target_container, target_url)
-
-            log.info("run ready", run_id=self.run_id, base_url=base_url, target_url=target_url)
-            return RunHandles(
-                base_url=base_url,
-                target_url=target_url,
-                base_database_dsn=base_db_dsn,
-                target_database_dsn=target_db_dsn,
-                base_proxy_observers=list(self._base_proxy_observers),
-                target_proxy_observers=list(self._target_proxy_observers),
-            )
+            log.info("run ready", run_id=self.run_id, base_url=handles.base_url, target_url=handles.target_url)
+            return handles
         except Exception:
             log.error("run setup failed, cleaning up", run_id=self.run_id)
             self.cleanup()
             raise
+
+    def reset(self) -> RunHandles:
+        """Return both versions to the state start() left them in, for another run.
+
+        Calibration runs the same workflows several times and needs every run
+        to begin from the same place; otherwise state one run leaves behind
+        (sequence values, decremented stock, rows a later step reads) reads as
+        nondeterminism in the next. So: stop both apps, drop and recreate each
+        database and run the seed again, forget what the proxies recorded, and
+        start the apps again, which also discards any in-process state.
+
+        Returns fresh handles, since an app's published host port can change
+        when its container restarts. Raises OrchestratorError on any failure;
+        cleanup is left to the caller, which owns the run.
+        """
+        if not self._app_containers:
+            raise OrchestratorError("reset() called before start()")
+
+        for label, container in self._app_containers.items():
+            log.info("stopping app for reset", label=label)
+            try:
+                container.stop(timeout=5)
+            except (APIError, DockerException) as exc:
+                raise OrchestratorError(f"failed to stop {label} app container for reset: {exc}") from exc
+
+        if self.manifest.database is not None:
+            for label in ("base", "target"):
+                self._recreate_database(label)
+                self._seed_database(label)
+
+        for observer in [*self._base_proxy_observers, *self._target_proxy_observers]:
+            observer.reset()
+
+        for label, container in self._app_containers.items():
+            try:
+                container.start()
+            except (APIError, DockerException) as exc:
+                raise OrchestratorError(f"failed to restart {label} app container after reset: {exc}") from exc
+
+        handles = self._handles()
+        self._wait_for_health("base", self._app_containers["base"], handles.base_url)
+        self._wait_for_health("target", self._app_containers["target"], handles.target_url)
+        log.info("run reset", run_id=self.run_id, base_url=handles.base_url, target_url=handles.target_url)
+        return handles
+
+    def _handles(self) -> RunHandles:
+        """Connection details for the run as it stands, reading each app's port afresh."""
+        base_port = self._published_port(self._app_containers["base"], self.manifest.app.port)
+        target_port = self._published_port(self._app_containers["target"], self.manifest.app.port)
+        base_db_dsn = target_db_dsn = None
+        if self.manifest.database is not None:
+            base_db_dsn = self._database_dsn(host=_LOOPBACK, port=self._base_db_host_port)
+            target_db_dsn = self._database_dsn(host=_LOOPBACK, port=self._target_db_host_port)
+        return RunHandles(
+            base_url=f"http://localhost:{base_port}",
+            target_url=f"http://localhost:{target_port}",
+            base_database_dsn=base_db_dsn,
+            target_database_dsn=target_db_dsn,
+            base_proxy_observers=list(self._base_proxy_observers),
+            target_proxy_observers=list(self._target_proxy_observers),
+        )
 
     def cleanup(self) -> None:
         """Stop and remove all containers, the network, images, and checkout dirs.
@@ -192,6 +239,7 @@ class Orchestrator:
         for container in reversed(self._containers):
             self._safe_remove_container(container)
         self._containers.clear()
+        self._app_containers.clear()
         self._base_db_container = None
         self._base_db_host_port = None
         self._target_db_container = None
@@ -345,6 +393,45 @@ class Orchestrator:
                 conn.execute(sql)
         except psycopg.Error as exc:
             raise OrchestratorError(f"failed to run seed SQL {seed_path} for {label}: {exc}") from exc
+
+    def _recreate_database(self, label: str) -> None:
+        """Drop one version's database and create it empty, ready for the seed.
+
+        Done from an administrative connection rather than inside the app's
+        database, so the seed runs against exactly what a fresh container
+        hands it — whatever schemas, sequences, or triggers the last run left
+        behind go with the database.
+        """
+        _container, host_port = self._database_handles(label)
+        assert host_port is not None
+        log.info("recreating database", type=self._db_type, label=label)
+        if self._db_type == "mysql":
+            try:
+                conn = pymysql.connect(
+                    host=_LOOPBACK,
+                    port=host_port,
+                    user="root",
+                    password=_MYSQL_ROOT_PASSWORD,
+                    autocommit=True,
+                )
+                with conn, conn.cursor() as cur:
+                    cur.execute(f"DROP DATABASE IF EXISTS `{_MYSQL_DB}`")
+                    cur.execute(f"CREATE DATABASE `{_MYSQL_DB}`")
+                    cur.execute(f"GRANT ALL PRIVILEGES ON `{_MYSQL_DB}`.* TO '{_MYSQL_USER}'@'%'")
+            except pymysql.MySQLError as exc:
+                raise OrchestratorError(f"failed to recreate {label} mysql database: {exc}") from exc
+            return
+        admin_dsn = (
+            f"postgresql://{_POSTGRES_USER}:{_POSTGRES_PASSWORD}@{_LOOPBACK}:{host_port}/postgres"
+        )
+        try:
+            with psycopg.connect(admin_dsn, autocommit=True) as conn:
+                # FORCE ends any session still open on it; the apps are stopped,
+                # but a pool can outlive its process by a moment.
+                conn.execute(f'DROP DATABASE IF EXISTS "{_POSTGRES_DB}" WITH (FORCE)')
+                conn.execute(f'CREATE DATABASE "{_POSTGRES_DB}" OWNER "{_POSTGRES_USER}"')
+        except psycopg.Error as exc:
+            raise OrchestratorError(f"failed to recreate {label} postgres database: {exc}") from exc
 
     def _seed_mysql(self, label: str, seed_path: Path, sql: str, host_port: int) -> None:
         """Run a whole seed file against MySQL in one round trip.
@@ -607,7 +694,7 @@ class Orchestrator:
 
     def _safe_remove_container(self, container: Container) -> None:
         try:
-            container.remove(force=True)
+            container.remove(force=True, v=True)
         except NotFound:
             pass
         except (APIError, DockerException) as exc:

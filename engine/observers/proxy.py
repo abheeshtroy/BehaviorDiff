@@ -108,6 +108,11 @@ class ProxyObserver:
             self.calls.append(call)
         return call
 
+    def reset(self) -> None:
+        """Forget every recorded call, so the next run's recording starts empty."""
+        with self._lock:
+            self.calls.clear()
+
     def mock_response_for(self, method: str, path: str) -> MockResponse:
         """Look up the manifest-configured mock response for a method/path.
 

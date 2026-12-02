@@ -172,12 +172,14 @@ class TestMissingRequiredFields:
         with pytest.raises(ManifestError):
             parse_manifest(data)
 
-    def test_database_missing_observe_tables_raises(self) -> None:
+    def test_database_without_observe_tables_observes_all(self) -> None:
         data = _valid_manifest_dict()
         del data["database"]["observe_tables"]
 
-        with pytest.raises(ManifestError, match="observe_tables"):
-            parse_manifest(data)
+        manifest = parse_manifest(data)
+
+        assert manifest.database is not None
+        assert manifest.database.observe_tables == []
 
 
 class TestWrongTypes:

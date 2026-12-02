@@ -8,6 +8,7 @@ compare() directly — no live app, database, or proxy is needed.
 
 from __future__ import annotations
 
+from engine.calibration import MeasuredInstability
 from engine.comparator import compare
 from engine.manifest import NormalizeConfig
 from engine.observers.http import HttpObserver
@@ -327,3 +328,171 @@ def test_metadata_is_carried_through_to_result() -> None:
     assert result.metadata.total_workflows == 3
     assert result.metadata.total_steps == 7
     assert result.metadata.duration_seconds == 12.5
+
+
+# -- measured instability (calibration) -------------------------------------------
+
+
+def _measured(http: dict | None = None, database: dict | None = None) -> MeasuredInstability:
+    return MeasuredInstability(runs=3, http=http or {}, database=database or {})
+
+
+def test_a_body_difference_only_in_measured_noise_is_suppressed() -> None:
+    workflow_result = _workflow_result(
+        "wf", base=_capture(body={"total": 10, "nonce": 1}), target=_capture(body={"total": 10, "nonce": 2})
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(workflow_result),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(),
+        instability=_measured(http={"wf": {0: {"body.nonce"}}}),
+        **_metadata_kwargs(),
+    )
+
+    assert result.findings == []
+    assert result.noise_summary.http_suppressed == 1
+
+
+def test_a_stable_difference_beside_measured_noise_is_still_a_finding() -> None:
+    workflow_result = _workflow_result(
+        "wf", base=_capture(body={"total": 10, "nonce": 1}), target=_capture(body={"total": 11, "nonce": 2})
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(workflow_result),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(),
+        instability=_measured(http={"wf": {0: {"body.nonce"}}}),
+        **_metadata_kwargs(),
+    )
+
+    [finding] = result.findings
+    assert finding.summary == "GET /x: body changed"
+    # Evidence stays raw: the noise is set aside for the decision, not removed.
+    assert finding.evidence_target["body"] == {"total": 11, "nonce": 2}
+
+
+def test_measured_noise_in_another_step_does_not_suppress_this_one() -> None:
+    workflow_result = _workflow_result(
+        "wf", base=_capture(body={"nonce": 1}), target=_capture(body={"nonce": 2})
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(workflow_result),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(),
+        instability=_measured(http={"wf": {1: {"body.nonce"}}}),
+        **_metadata_kwargs(),
+    )
+
+    assert len(result.findings) == 1
+
+
+def test_an_unstable_status_and_header_are_dropped_from_the_finding() -> None:
+    workflow_result = _workflow_result(
+        "wf",
+        base=_capture(status_code=200, body={"a": 1}, headers={"x-trace": "1"}),
+        target=_capture(status_code=503, body={"a": 2}, headers={"x-trace": "2"}),
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(workflow_result),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(),
+        instability=_measured(http={"wf": {0: {"status", "headers.x-trace"}}}),
+        **_metadata_kwargs(),
+    )
+
+    [finding] = result.findings
+    assert finding.summary == "GET /x: body changed"
+
+
+def test_a_database_modification_only_in_measured_noise_is_suppressed() -> None:
+    before = _snapshot({"orders": [{"id": 1, "token": "a", "total": 5}]}, {"orders": ["id"]})
+    base_after = _snapshot({"orders": [{"id": 1, "token": "b", "total": 6}]}, {"orders": ["id"]})
+    target_after = _snapshot({"orders": [{"id": 1, "token": "c", "total": 6}]}, {"orders": ["id"]})
+    db_diff = PostgresObserver.compare_deltas(
+        PostgresObserver.diff(before, base_after), PostgresObserver.diff(before, target_after)
+    )
+
+    rules_only = compare(
+        http_diffs=[], database_diff=db_diff, outbound_diff=None, normalize_config=_config(),
+        database_type="postgres", **_metadata_kwargs(),
+    )
+    measured = compare(
+        http_diffs=[], database_diff=db_diff, outbound_diff=None, normalize_config=_config(),
+        database_type="postgres", instability=_measured(database={"orders": {"token"}}),
+        **_metadata_kwargs(),
+    )
+
+    assert len(rules_only.findings) == 1
+    assert measured.findings == []
+    assert measured.noise_summary.database_suppressed == 1
+
+
+def test_an_empty_measurement_is_the_rules_only_comparison() -> None:
+    workflow_result = _workflow_result("wf", base=_capture(body={"n": 1}), target=_capture(body={"n": 2}))
+    kwargs = dict(
+        http_diffs=_http_diffs(workflow_result), database_diff=None, outbound_diff=None,
+        normalize_config=_config(), **_metadata_kwargs(),
+    )
+
+    assert compare(**kwargs, instability=_measured()).findings == compare(**kwargs).findings
+
+
+def test_noise_summary_tells_measured_from_rule_suppression() -> None:
+    rule_noise = _workflow_result(
+        "wf-rule", base=_capture(body={"created_at": "t1"}), target=_capture(body={"created_at": "t2"})
+    )
+    measured_noise = _workflow_result(
+        "wf-measured", base=_capture(body={"nonce": 1}), target=_capture(body={"nonce": 2})
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(rule_noise) + _http_diffs(measured_noise),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(ignore_fields=["*.created_at"]),
+        instability=_measured(http={"wf-measured": {0: {"body.nonce"}}}),
+        **_metadata_kwargs(),
+    )
+
+    noise = result.noise_summary
+    assert result.findings == []
+    assert noise.total_suppressed == 2
+    assert noise.rule_suppressed == 1
+    assert noise.measured_suppressed == 1
+    assert noise.measured_http_suppressed == 1
+    assert noise.calibration_runs == 3
+
+
+def test_a_difference_rules_already_suppress_is_never_counted_as_measured() -> None:
+    workflow_result = _workflow_result(
+        "wf", base=_capture(body={"created_at": "t1"}), target=_capture(body={"created_at": "t2"})
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(workflow_result),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(ignore_fields=["*.created_at"]),
+        instability=_measured(http={"wf": {0: {"body.created_at"}}}),
+        **_metadata_kwargs(),
+    )
+
+    assert result.noise_summary.rule_suppressed == 1
+    assert result.noise_summary.measured_suppressed == 0
+
+
+def test_a_rules_only_comparison_reports_one_run_and_nothing_measured() -> None:
+    result = compare(
+        http_diffs=[], database_diff=None, outbound_diff=None, normalize_config=_config(), **_metadata_kwargs()
+    )
+
+    assert result.noise_summary.calibration_runs == 1
+    assert result.noise_summary.measured_suppressed == 0

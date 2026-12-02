@@ -85,6 +85,35 @@ class MySQLObserver(DatastoreObserver):
         log.info("snapshot taken", tables=tables, row_counts={t: len(r) for t, r in table_rows.items()})
         return Snapshot(tables=table_rows, primary_keys=primary_keys)
 
+    def list_tables(self) -> list[str]:
+        """Base tables in DATABASE(), the database the dsn connects to.
+
+        information_schema spans the whole server; scoping to DATABASE() leaves
+        out mysql, sys, performance_schema and every other database.
+        """
+        query = """
+            SELECT TABLE_NAME
+            FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_TYPE = 'BASE TABLE'
+            ORDER BY TABLE_NAME
+        """
+        try:
+            conn = pymysql.connect(**parse_dsn(self.dsn), cursorclass=pymysql.cursors.DictCursor)
+            with conn, conn.cursor() as cur:
+                cur.execute(query)
+                return [row["TABLE_NAME"] for row in cur.fetchall()]
+        except pymysql.MySQLError as exc:
+            raise MySQLObserverError(f"failed to list tables: {exc}") from exc
+
+    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
+        try:
+            conn = pymysql.connect(**parse_dsn(self.dsn), cursorclass=pymysql.cursors.DictCursor)
+            with conn:
+                return {table: self._primary_key_columns(conn, table) for table in tables}
+        except pymysql.MySQLError as exc:
+            raise MySQLObserverError(f"failed to read primary keys for {tables}: {exc}") from exc
+
     def _primary_key_columns(self, conn: pymysql.connections.Connection, table: str) -> list[str]:
         # Scoped to DATABASE(): information_schema spans every database on the
         # server, and a same-named table elsewhere must not lend its key.

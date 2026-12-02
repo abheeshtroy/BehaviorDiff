@@ -66,7 +66,17 @@ DatabaseType = Literal["postgres", "mysql"]
 class DatabaseConfig(StrictModel):
     type: DatabaseType
     seed: str
-    observe_tables: list[str] = Field(min_length=1)
+    # Tables to snapshot. Absent or empty observes every user table in the
+    # connected database/schema (see DatastoreObserver.discover_tables).
+    observe_tables: list[str] = Field(default_factory=list)
+    # Before each after-snapshot, the observed tables are read repeatedly until
+    # two consecutive reads match, so writes an app makes after answering (a
+    # background task, a queue consumer) have landed. settle_interval is the
+    # wait between reads — a write that comes later than that after the
+    # previous change is not waited for. settle_timeout caps the whole wait; 0
+    # takes a single snapshot, as before settling existed.
+    settle_timeout: float = Field(default=5.0, ge=0)
+    settle_interval: float = Field(default=0.25, gt=0)
 
     @field_validator("observe_tables")
     @classmethod
@@ -187,6 +197,11 @@ class NormalizeConfig(StrictModel):
     uuid_fields: list[str] = Field(default_factory=list)
     numeric_tolerance: StrictFloat = Field(default=0.0, ge=0.0)
     ignore_row_order: list[str] = Field(default_factory=list)
+    # How many times the workflows run against each version, counting the
+    # comparison run itself. Fields that vary across those identical runs are
+    # nondeterministic and are suppressed alongside ignore_fields. 1 turns
+    # calibration off: one run per version, rules only.
+    calibration_runs: StrictInt = Field(default=3, ge=1)
 
 
 class Manifest(StrictModel):

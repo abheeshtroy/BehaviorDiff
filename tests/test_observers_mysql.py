@@ -155,3 +155,26 @@ def test_parse_dsn_decodes_credentials_and_defaults_the_port() -> None:
 def test_parse_dsn_rejects_unusable_dsns(dsn: str) -> None:
     with pytest.raises(MySQLObserverError):
         parse_dsn(dsn)
+
+
+
+# -- list_tables / primary_keys ------------------------------------------------------
+
+
+def test_list_tables_reads_base_tables_of_the_connected_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    cursor = _mock_cursor([{"TABLE_NAME": "products"}, {"TABLE_NAME": "stock"}])
+    monkeypatch.setattr(mysql_module.pymysql, "connect", MagicMock(return_value=_mock_conn(cursor)))
+
+    tables = MySQLObserver(DSN).list_tables()
+
+    assert tables == ["products", "stock"]
+    query = cursor.execute.call_args.args[0]
+    assert "TABLE_SCHEMA = DATABASE()" in query
+    assert "TABLE_TYPE = 'BASE TABLE'" in query
+
+
+def test_mysql_primary_keys_reports_an_empty_key_for_a_keyless_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _mock_conn(_mock_cursor([{"COLUMN_NAME": "id"}]), _mock_cursor([]))
+    monkeypatch.setattr(mysql_module.pymysql, "connect", MagicMock(return_value=conn))
+
+    assert MySQLObserver(DSN).primary_keys(["stock", "log"]) == {"stock": ["id"], "log": []}

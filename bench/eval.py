@@ -7,8 +7,14 @@ containers, a real database and the real comparator — matches the findings it
 got against the ones the spec expects, and reports precision and recall over
 the whole set.
 
-    python bench/eval.py             # all 18 cases
+    python bench/eval.py             # all 19 cases
     python bench/eval.py --case 7    # one case, by its number in the spec
+    python bench/eval.py --calibration-runs 1   # every case without calibration
+
+Each manifest's normalize.calibration_runs applies (default 3: the workflows
+run three times per version and fields that vary across those runs are
+suppressed as noise); --calibration-runs overrides it for every case. The
+summary's N/unst/msup columns show what calibration measured and suppressed.
 
 A finding is matched to an expected entry when they agree on the observation
 surface (http, database, outbound) and the entry's shape is one the finding
@@ -26,6 +32,12 @@ scores as a false positive. From there:
 The three control cases expect nothing at all; they are what keeps precision
 honest, since a tool that reports a difference for a renamed variable is one
 nobody will keep reading.
+
+Case 19 also expects nothing, but its versions return a random value no
+normalize rule covers, so only calibration's measurement keeps it quiet. Its
+spec entry sets requires_measured_suppression, so it passes only when that
+measurement suppressed something; under --calibration-runs 1 it reports a
+false positive and fails, by design.
 
 Every case runs the full pipeline, which persists its run to the dashboard
 store like any other run — a benchmark pass leaves 18 runs behind there.
@@ -120,6 +132,9 @@ class Case:
     manifest: Path
     label: str
     expected: tuple[ExpectedFinding, ...]
+    # The case is only right if calibration's measurement suppressed something:
+    # its noise is one no normalize rule covers.
+    requires_measured_suppression: bool = False
 
 
 @dataclass
@@ -133,14 +148,29 @@ class CaseResult:
     false_negatives: list[ExpectedFinding] = field(default_factory=list)
     duration_seconds: float = 0.0
     error: str | None = None
+    # What calibration did: runs per version, fields it measured as
+    # nondeterministic, and would-be differences only that measurement suppressed.
+    calibration_runs: int = 1
+    unstable_fields: int = 0
+    measured_suppressed: int = 0
 
     @property
     def true_positives(self) -> int:
         return len(self.matched)
 
     @property
+    def measurement_missing(self) -> bool:
+        """The case needs calibration to have suppressed noise, and it suppressed none."""
+        return self.case.requires_measured_suppression and self.measured_suppressed == 0
+
+    @property
     def passed(self) -> bool:
-        return self.error is None and not self.false_positives and not self.false_negatives
+        return (
+            self.error is None
+            and not self.false_positives
+            and not self.false_negatives
+            and not self.measurement_missing
+        )
 
 
 # -- the spec ---------------------------------------------------------------
@@ -171,6 +201,13 @@ def load_spec(path: Path) -> list[Case]:
         if not isinstance(label, str) or not label:
             raise BenchError(f"{where}: 'label' must be a non-empty string")
 
+        unknown = set(entry) - {"manifest", "label", "expected", "requires_measured_suppression"}
+        if unknown:
+            raise BenchError(f"{where}: unknown keys {sorted(unknown)}")
+        requires_measured = entry.get("requires_measured_suppression", False)
+        if not isinstance(requires_measured, bool):
+            raise BenchError(f"{where}: 'requires_measured_suppression' must be true or false")
+
         expected_raw = entry.get("expected")
         if expected_raw is None or not isinstance(expected_raw, list):
             raise BenchError(f"{where}: 'expected' must be a list (use [] for a control)")
@@ -187,6 +224,7 @@ def load_spec(path: Path) -> list[Case]:
                 manifest=manifest_path,
                 label=label,
                 expected=tuple(_parse_expected(item, where, position) for position, item in enumerate(expected_raw, 1)),
+                requires_measured_suppression=requires_measured,
             )
         )
 
@@ -337,8 +375,13 @@ def rebuild_demo_repo() -> None:
         raise BenchError(f"could not build the demo repository: {exc}") from exc
 
 
-def run_case(case: Case) -> CaseResult:
-    """Run one case through the pipeline and score whatever it produced."""
+def run_case(case: Case, calibration_runs: int | None = None) -> CaseResult:
+    """Run one case through the pipeline and score whatever it produced.
+
+    calibration_runs, when given, overrides the manifest's
+    normalize.calibration_runs, so the same spec can be scored with and
+    without calibration.
+    """
     result = CaseResult(case=case)
     started = time.monotonic()
 
@@ -349,11 +392,20 @@ def run_case(case: Case) -> CaseResult:
         result.false_negatives = list(case.expected)
         result.duration_seconds = time.monotonic() - started
         return result
+    if calibration_runs is not None:
+        manifest.normalize = manifest.normalize.model_copy(update={"calibration_runs": calibration_runs})
 
     comparison: ComparisonResult | None = None
     for event in run_pipeline(manifest, manifest_path=str(case.manifest)):
         print(f"      {event.message}", flush=True)
-        if event.stage == "done":
+        if event.stage == "calibration_complete":
+            result.unstable_fields = event.data["unstable_fields"]
+            for workflow, steps in event.data["http"].items():
+                for step, paths in steps.items():
+                    print(f"         unstable http {workflow}[{step}]: {', '.join(paths)}")
+            for table, columns in event.data["database"].items():
+                print(f"         unstable database {table}: {', '.join(columns)}")
+        elif event.stage == "done":
             comparison = event.data["models"]["result"]
         elif event.stage == "error":
             result.error = event.data["error"]
@@ -369,6 +421,8 @@ def run_case(case: Case) -> CaseResult:
         return result
 
     result.findings = list(comparison.findings)
+    result.calibration_runs = comparison.noise_summary.calibration_runs
+    result.measured_suppressed = comparison.noise_summary.measured_suppressed
     result.matched, result.false_positives, result.false_negatives = score(case, result.findings)
     return result
 
@@ -390,6 +444,11 @@ def print_case_result(result: CaseResult) -> None:
         print(f"         unexpected [{finding.category}/{shapes}]: {finding.summary}")
     for expectation in result.false_negatives:
         print(f"         missing {expectation}" + (f" ({expectation.note})" if expectation.note else ""))
+    if result.measurement_missing:
+        print(
+            f"         calibration suppressed nothing (N={result.calibration_runs}); "
+            "this case's noise is covered by no rule, so it needs N >= 2"
+        )
     print(flush=True)
 
 
@@ -406,7 +465,7 @@ def print_summary(results: list[CaseResult]) -> None:
 
     header = (
         f"{'#':>3}  {'case':<{label_width}}  {'exp':>3}  {'got':>3}  "
-        f"{'tp':>3}  {'fp':>3}  {'fn':>3}  {'time':>7}  result"
+        f"{'tp':>3}  {'fp':>3}  {'fn':>3}  {'N':>2}  {'unst':>4}  {'msup':>4}  {'time':>7}  result"
     )
     print("\n" + "=" * len(header))
     print("BENCHMARK SUMMARY")
@@ -419,10 +478,13 @@ def print_summary(results: list[CaseResult]) -> None:
             f"{result.case.number:>3}  {result.case.label:<{label_width}}  "
             f"{len(result.case.expected):>3}  {len(result.findings):>3}  "
             f"{result.true_positives:>3}  {len(result.false_positives):>3}  "
-            f"{len(result.false_negatives):>3}  {result.duration_seconds:>6.1f}s  "
+            f"{len(result.false_negatives):>3}  {result.calibration_runs:>2}  "
+            f"{result.unstable_fields:>4}  {result.measured_suppressed:>4}  {result.duration_seconds:>6.1f}s  "
             f"{'PASS' if result.passed else 'FAIL'}"
         )
     print("-" * len(header))
+    print("  N = runs per version; unst = fields calibration measured as nondeterministic;")
+    print("  msup = would-be differences suppressed only by that measurement")
 
     tp = sum(r.true_positives for r in results)
     fp = sum(len(r.false_positives) for r in results)
@@ -473,7 +535,16 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_SPEC,
         help=f"benchmark spec to run (default: {DEFAULT_SPEC.relative_to(PROJECT_ROOT)})",
     )
+    parser.add_argument(
+        "--calibration-runs",
+        type=int,
+        metavar="N",
+        help="override every manifest's normalize.calibration_runs (1 = no calibration)",
+    )
     args = parser.parse_args(argv)
+    if args.calibration_runs is not None and args.calibration_runs < 1:
+        print("\nerror: --calibration-runs must be at least 1", file=sys.stderr)
+        return 1
 
     # The pipeline's own INFO logging would bury the per-case progress this
     # prints; warnings and errors still come through.
@@ -498,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
     for position, case in enumerate(cases, start=1):
         print(f"\n[{position}/{len(cases)}] case {case.number}: {case.label}")
         print(f"      {case.manifest.relative_to(PROJECT_ROOT)}", flush=True)
-        result = run_case(case)
+        result = run_case(case, calibration_runs=args.calibration_runs)
         results.append(result)
         print_case_result(result)
 

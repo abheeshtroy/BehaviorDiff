@@ -8,6 +8,13 @@ the way so that noise (ignored fields, UUIDs, floating-point jitter) doesn't
 surface as a finding. Response headers aren't walked by the normalizer, but the
 manifest's ignore_fields still applies to them under the path "headers.<name>".
 
+Suppression has two inputs. The manifest's rules (NormalizeConfig) are applied
+first. Then, when calibration measured them, fields shown to vary across
+identical runs of one version (engine/calibration.py's MeasuredInstability)
+are set aside for the step or table they were measured in: a difference that
+only touches nondeterministic fields is noise, never a finding. Without a
+measurement the comparison is rules-only.
+
 Base and target are normalized independently (a fresh Normalizer per side),
 the same pattern normalizer.detect_instability uses for repeated runs of one
 version: it makes UUID placeholders positional ("first UUID seen on this
@@ -22,6 +29,7 @@ from typing import Any, Literal
 import structlog
 from pydantic import BaseModel, Field
 
+from engine.calibration import MeasuredInstability, differs_outside
 from engine.manifest import DatabaseType, NormalizeConfig
 from engine.normalizer import Normalizer, is_ignored_field
 from engine.observers.http import HttpDiff
@@ -52,14 +60,32 @@ class Finding(BaseModel):
 
 
 class NoiseSummary(BaseModel):
-    """How many would-be differences were suppressed entirely by normalization."""
+    """How many would-be differences were suppressed entirely, and by what.
+
+    http_suppressed and database_suppressed count everything suppressed on
+    that surface. The measured_* counts are the part of each that only
+    calibration's measurement suppressed — the manifest's rules alone would
+    have reported it; the rest was suppressed by rule.
+    """
 
     http_suppressed: int = 0
     database_suppressed: int = 0
+    measured_http_suppressed: int = 0
+    measured_database_suppressed: int = 0
+    # Runs per version calibration measured over; 1 means rules only.
+    calibration_runs: int = 1
 
     @property
     def total_suppressed(self) -> int:
         return self.http_suppressed + self.database_suppressed
+
+    @property
+    def measured_suppressed(self) -> int:
+        return self.measured_http_suppressed + self.measured_database_suppressed
+
+    @property
+    def rule_suppressed(self) -> int:
+        return self.total_suppressed - self.measured_suppressed
 
 
 class ComparisonMetadata(BaseModel):
@@ -89,7 +115,8 @@ def _normalize_independently(value: Any, config: NormalizeConfig) -> Any:
     return normalized
 
 
-def _compare_http(diff: HttpDiff, config: NormalizeConfig) -> Finding | None:
+def _compare_http(diff: HttpDiff, config: NormalizeConfig, unstable: set[str]) -> tuple[Finding | None, bool]:
+    """The step's finding, or None when it was noise; the flag says measurement suppressed it."""
     normalized_base_body = _normalize_independently(diff.base.body, config)
     normalized_target_body = _normalize_independently(diff.target.body, config)
     body_changed = normalized_base_body != normalized_target_body
@@ -103,18 +130,29 @@ def _compare_http(diff: HttpDiff, config: NormalizeConfig) -> Finding | None:
         name for name in diff.changed_headers if not is_ignored_field(f"headers.{name}", config)
     ]
 
-    if not (diff.status_changed or body_changed or changed_headers):
-        return None
+    status_changed = diff.status_changed
+    if not (status_changed or body_changed or changed_headers):
+        return None, False
+
+    # Measured noise: whatever varied across identical runs of this step.
+    if unstable:
+        status_changed = status_changed and "status" not in unstable
+        changed_headers = [name for name in changed_headers if f"headers.{name}" not in unstable]
+        body_changed = body_changed and differs_outside(
+            normalized_base_body, normalized_target_body, unstable, prefix="body"
+        )
+        if not (status_changed or body_changed or changed_headers):
+            return None, True
 
     parts: list[str] = []
-    if diff.status_changed:
+    if status_changed:
         parts.append(f"status {diff.base.status_code} -> {diff.target.status_code}")
     if body_changed:
         parts.append("body changed")
     if changed_headers:
         parts.append(f"headers changed: {', '.join(changed_headers)}")
 
-    return Finding(
+    finding = Finding(
         category="http",
         workflow_name=diff.workflow,
         step_index=diff.step_index,
@@ -123,17 +161,25 @@ def _compare_http(diff: HttpDiff, config: NormalizeConfig) -> Finding | None:
         evidence_target=diff.target.model_dump(),
         severity="changed",
     )
+    return finding, False
 
 
 def _compare_database_modified(
-    table: str, row_change: RowChange, config: NormalizeConfig, database_type: DatabaseType
-) -> Finding | None:
+    table: str,
+    row_change: RowChange,
+    config: NormalizeConfig,
+    database_type: DatabaseType,
+    unstable_columns: set[str],
+) -> tuple[Finding | None, bool]:
+    """The row's finding, or None when it was noise; the flag says measurement suppressed it."""
     normalized_before = _normalize_independently(row_change.before, config)
     normalized_after = _normalize_independently(row_change.after, config)
     if normalized_before == normalized_after:
-        return None
+        return None, False
+    if unstable_columns and not differs_outside(normalized_before, normalized_after, unstable_columns):
+        return None, True
 
-    return Finding(
+    finding = Finding(
         category="database",
         summary=f"row modified in {table} (pk={row_change.primary_key})",
         evidence_base=row_change.before,
@@ -141,13 +187,16 @@ def _compare_database_modified(
         severity="changed",
         database_type=database_type,
     )
+    return finding, False
 
 
 def _compare_database(
-    diff: DBDiff, config: NormalizeConfig, database_type: DatabaseType
-) -> tuple[list[Finding], int]:
+    diff: DBDiff, config: NormalizeConfig, database_type: DatabaseType, instability: MeasuredInstability
+) -> tuple[list[Finding], int, int]:
+    """Findings, plus how many modifications were suppressed in all and by measurement."""
     findings: list[Finding] = []
     suppressed = 0
+    measured_suppressed = 0
 
     for table, table_diff in diff.tables.items():
         for row in table_diff.inserted:
@@ -173,13 +222,16 @@ def _compare_database(
                 )
             )
         for row_change in table_diff.modified:
-            finding = _compare_database_modified(table, row_change, config, database_type)
+            finding, by_measurement = _compare_database_modified(
+                table, row_change, config, database_type, instability.database_columns(table)
+            )
             if finding is None:
                 suppressed += 1
+                measured_suppressed += by_measurement
             else:
                 findings.append(finding)
 
-    return findings, suppressed
+    return findings, suppressed, measured_suppressed
 
 
 def _compare_outbound(diff: OutboundCallDiff) -> list[Finding]:
@@ -219,29 +271,40 @@ def compare(
     total_steps: int,
     duration_seconds: float,
     database_type: DatabaseType | None = None,
+    instability: MeasuredInstability | None = None,
 ) -> ComparisonResult:
     """Combine every observer's diff output into one ComparisonResult.
 
     database_diff and outbound_diff are optional since a manifest may not
     configure a database or outbound services at all. database_type names the
     engine database_diff came from, and is required alongside it.
+
+    instability is what calibration measured; None (or an empty measurement)
+    leaves the comparison to the manifest's rules alone.
     """
     findings: list[Finding] = []
-    noise = NoiseSummary()
+    measured = instability or MeasuredInstability()
+    noise = NoiseSummary(calibration_runs=measured.runs)
 
     for http_diff in http_diffs:
-        finding = _compare_http(http_diff, normalize_config)
+        finding, by_measurement = _compare_http(
+            http_diff, normalize_config, measured.http_paths(http_diff.workflow, http_diff.step_index)
+        )
         if finding is None:
             noise.http_suppressed += 1
+            noise.measured_http_suppressed += by_measurement
         else:
             findings.append(finding)
 
     if database_diff is not None:
         if database_type is None:
             raise ValueError("compare() needs database_type to label findings from database_diff")
-        database_findings, suppressed = _compare_database(database_diff, normalize_config, database_type)
+        database_findings, suppressed, measured_suppressed = _compare_database(
+            database_diff, normalize_config, database_type, measured
+        )
         findings.extend(database_findings)
         noise.database_suppressed += suppressed
+        noise.measured_database_suppressed += measured_suppressed
 
     if outbound_diff is not None:
         findings.extend(_compare_outbound(outbound_diff))
@@ -257,5 +320,7 @@ def compare(
         "comparison complete",
         findings=len(findings),
         noise_suppressed=noise.total_suppressed,
+        suppressed_by_rule=noise.rule_suppressed,
+        suppressed_by_measurement=noise.measured_suppressed,
     )
     return ComparisonResult(findings=findings, noise_summary=noise, metadata=metadata)

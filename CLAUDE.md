@@ -15,7 +15,14 @@ Orchestrator (orchestrator.py)
   - Builds Docker images for both versions
   - Starts one database container per version (Postgres or MySQL, per database.type) with identical seeds
   - Waits for health checks
+  - reset(): drops, recreates and re-seeds each database, restarts the apps, clears proxy recordings
   - Tears down after comparison
+    ↓
+Calibration (calibration.py, driven by pipeline.py)
+  - Runs the workflows N times per version (normalize.calibration_runs, default 3;
+    the comparison run counts as the Nth), resetting both versions before each run
+  - normalizer.detect_instability per HTTP step and per table; base ∪ target
+  - N=1 = no calibration (rules only); skipped when attached via --base-url/--target-url
     ↓
 Runner (runner.py)
   - Executes workflow steps against both versions in lockstep
@@ -29,12 +36,14 @@ Observers (observers/)
     ↓
 Normalizer (normalizer.py)
   - Suppresses nondeterministic noise (UUIDs, timestamps, row order)
-  - Uses repeated runs against the same version to detect instability
+  - detect_instability: finds fields that vary across repeated runs of one version
   - Applies field-level ignore rules from the manifest
     ↓
 Comparator (comparator.py)
   - Diffs normalized observations between base and target
+  - Sets aside fields calibration measured as nondeterministic (per step / per table)
   - Produces structured findings with raw evidence
+  - noise_summary counts suppressed-by-rule and suppressed-by-measurement separately
 ```
 
 ## AI layer (engine/ai/ — added in phase 2)
@@ -48,7 +57,7 @@ AI proposes and explains. Deterministic code verifies and decides. The engine mu
 ## Key design decisions
 
 - **Manifest-driven**: the engine knows nothing about any specific app. Everything comes from the manifest — start command, health check, database seed, tables to observe, outbound services, workflows.
-- **Noise suppression by measurement**: run the workflow 3x against the same version. Anything that varies is nondeterministic. Suppress it. Don't rely on rules alone.
+- **Noise suppression by measurement**: the pipeline runs the workflows N times against each version (`normalize.calibration_runs`, default 3) from an identical reset state. Any field that varies across those runs is nondeterministic and is suppressed together with the manifest's ignore rules. A field measured as nondeterministic never produces a finding. N=1 turns this off.
 - **Evidence over assertion**: every finding includes the raw data (HTTP response, DB rows, outbound call). Never report a difference without showing the proof.
 - **Observations are a configured surface**: we observe HTTP responses, selected database tables, outbound HTTP calls, logs, and latency. We do NOT claim to observe "everything."
 
@@ -83,7 +92,7 @@ app:
 database:
   type: postgres  # or mysql
   seed: seed.sql
-  observe_tables:
+  observe_tables:  # optional; omit to observe every keyed user table
     - orders
     - payments
     - carts
@@ -130,6 +139,7 @@ normalize:
   ignore_row_order:
     - carts
     - orders
+  calibration_runs: 3  # runs per version to measure nondeterminism; 1 = rules only
 ```
 
 ## What NOT to do
