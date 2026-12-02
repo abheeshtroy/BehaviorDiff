@@ -37,7 +37,7 @@ def _manifest_dict(with_database: bool = True) -> dict[str, Any]:
         data["database"] = {
             "type": "postgres",
             "seed": "seed.sql",
-            "observe_tables": ["orders"],
+            "observe_datasets": ["orders"],
         }
     return data
 

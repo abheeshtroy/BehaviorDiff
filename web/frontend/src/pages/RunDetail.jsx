@@ -9,7 +9,7 @@ import StateNotice from "../components/StateNotice";
 import TimelineScrubber from "../components/TimelineScrubber";
 import { changeIntent, humanizeFinding, runHeadline } from "../lib/findings";
 import { scenarioForManifest } from "../lib/scenarios";
-import { CATEGORY_ACCENT, CATEGORY_BADGE, categoryBadgeLabel, suppressedBreakdown, totalSuppressed } from "../lib/surfaces";
+import { CATEGORY_ACCENT, CATEGORY_BADGE, categoryBadgeLabel, findingSummary, suppressedBreakdown, totalSuppressed } from "../lib/surfaces";
 
 const CLASS_BADGE = { intended: "badge-green", suspicious: "badge-red", noise: "badge-muted" };
 const SEV_ICON = { changed: "~", added: "+", removed: "−" };
@@ -30,11 +30,11 @@ function FindingCard({ finding, index, classification, manifestPath }) {
           <span className="finding-sev">{SEV_ICON[finding.severity] || "?"}</span>
           <span className={`badge ${CATEGORY_BADGE[finding.category] || "badge-muted"}`}>{categoryBadgeLabel(finding)}</span>
           {label && <span className={`badge ${CLASS_BADGE[label.classification] || "badge-muted"}`}>{label.classification}</span>}
-          <span className="finding-summary">{readable || finding.summary}</span>
+          <span className="finding-summary">{readable || findingSummary(finding)}</span>
           <span className="finding-chevron">{open ? "▲" : "▼"}</span>
         </div>
         <div className="finding-meta">
-          {readable && <div className="finding-raw">{finding.summary}</div>}
+          {readable && <div className="finding-raw">{findingSummary(finding)}</div>}
           {finding.workflow_name && (
             <div className="finding-workflow">
               {finding.workflow_name}{finding.step_index != null && ` · step ${finding.step_index}`}

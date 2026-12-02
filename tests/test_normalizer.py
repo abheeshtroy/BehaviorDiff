@@ -8,20 +8,20 @@ live app or database is needed.
 from __future__ import annotations
 
 from engine.manifest import NormalizeConfig
-from engine.normalizer import Normalizer, detect_instability, normalize_rows
+from engine.normalizer import Normalizer, detect_instability, normalize_records
 
 
 def _config(
     ignore_fields: list[str] | None = None,
     uuid_fields: list[str] | None = None,
     numeric_tolerance: float = 0.0,
-    ignore_row_order: list[str] | None = None,
+    ignore_record_order: list[str] | None = None,
 ) -> NormalizeConfig:
     return NormalizeConfig(
         ignore_fields=ignore_fields or [],
         uuid_fields=uuid_fields or [],
         numeric_tolerance=numeric_tolerance,
-        ignore_row_order=ignore_row_order or [],
+        ignore_record_order=ignore_record_order or [],
     )
 
 
@@ -194,33 +194,33 @@ def test_numeric_tolerance_leaves_already_precise_values_unreported() -> None:
     assert report.tolerance_suppressed == []
 
 
-# -- row ordering ---------------------------------------------------------------
+# -- record ordering ---------------------------------------------------------------
 
 
-def test_normalize_rows_sorts_rows_for_configured_tables() -> None:
-    config = _config(ignore_row_order=["carts"])
-    rows = [{"id": 2, "sku": "B"}, {"id": 1, "sku": "A"}]
+def test_normalize_records_sorts_records_for_configured_datasets() -> None:
+    config = _config(ignore_record_order=["carts"])
+    records = [{"id": 2, "sku": "B"}, {"id": 1, "sku": "A"}]
 
-    sorted_rows = normalize_rows("carts", rows, config)
+    sorted_records = normalize_records("carts", records, config)
 
-    assert sorted_rows == [{"id": 1, "sku": "A"}, {"id": 2, "sku": "B"}]
-
-
-def test_normalize_rows_leaves_unconfigured_tables_in_original_order() -> None:
-    config = _config(ignore_row_order=["carts"])
-    rows = [{"id": 2, "sku": "B"}, {"id": 1, "sku": "A"}]
-
-    result = normalize_rows("orders", rows, config)
-
-    assert result == rows
+    assert sorted_records == [{"id": 1, "sku": "A"}, {"id": 2, "sku": "B"}]
 
 
-def test_normalize_rows_produces_stable_order_regardless_of_input_order() -> None:
-    config = _config(ignore_row_order=["carts"])
-    rows_a = [{"id": 1, "sku": "A"}, {"id": 2, "sku": "B"}]
-    rows_b = [{"id": 2, "sku": "B"}, {"id": 1, "sku": "A"}]
+def test_normalize_records_leaves_unconfigured_datasets_in_original_order() -> None:
+    config = _config(ignore_record_order=["carts"])
+    records = [{"id": 2, "sku": "B"}, {"id": 1, "sku": "A"}]
 
-    assert normalize_rows("carts", rows_a, config) == normalize_rows("carts", rows_b, config)
+    result = normalize_records("orders", records, config)
+
+    assert result == records
+
+
+def test_normalize_records_produces_stable_order_regardless_of_input_order() -> None:
+    config = _config(ignore_record_order=["carts"])
+    records_a = [{"id": 1, "sku": "A"}, {"id": 2, "sku": "B"}]
+    records_b = [{"id": 2, "sku": "B"}, {"id": 1, "sku": "A"}]
+
+    assert normalize_records("carts", records_a, config) == normalize_records("carts", records_b, config)
 
 
 # -- instability detection -------------------------------------------------------

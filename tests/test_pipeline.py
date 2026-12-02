@@ -57,7 +57,7 @@ def _manifest_dict(
         data["database"] = {
             "type": "postgres",
             "seed": "seed.sql",
-            "observe_tables": ["carts", "orders"],
+            "observe_datasets": ["carts", "orders"],
         }
     return data
 
@@ -782,7 +782,7 @@ def test_calibration_observes_the_database_on_every_run(patched: _Patched) -> No
     patched.orchestrator.start.return_value = _handles(with_dsns=True)
     patched.orchestrator.reset.return_value = _handles(with_dsns=True)
     observer_class = MagicMock()
-    observer_class.diff.return_value = pipeline_module.DBDiff(tables={})
+    observer_class.diff.return_value = pipeline_module.DBDiff(datasets={})
 
     with patch.object(pipeline_module, "PostgresObserver", observer_class):
         list(run_pipeline(_manifest(with_database=True, calibration_runs=3)))
@@ -817,24 +817,24 @@ def test_a_failed_reset_ends_the_run_and_tears_down(patched: _Patched) -> None:
 # -- settling before the after-snapshot ----------------------------------------
 
 
-class _LiveTable(pipeline_module.DatastoreObserver):
-    """A datastore whose one table is a shared list, so a test can write to it late."""
+class _LiveDataset(pipeline_module.DatastoreObserver):
+    """A datastore whose one dataset is a shared list, so a test can write to it late."""
 
-    rows: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
 
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
 
-    def list_tables(self) -> list[str]:
+    def list_datasets(self) -> list[str]:
         return ["jobs"]
 
-    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
-        return {table: ["id"] for table in tables}
+    def key_fields(self, datasets: list[str]) -> dict[str, list[str]]:
+        return {dataset: ["id"] for dataset in datasets}
 
-    def snapshot(self, tables: list[str]) -> Any:
+    def snapshot(self, datasets: list[str]) -> Any:
         return pipeline_module.Snapshot(
-            tables={table: [dict(row) for row in self.rows] for table in tables},
-            primary_keys={table: ["id"] for table in tables},
+            datasets={dataset: [dict(record) for record in self.records] for dataset in datasets},
+            key_fields={dataset: ["id"] for dataset in datasets},
         )
 
 
@@ -842,8 +842,8 @@ def test_a_write_landing_after_the_workflow_returns_is_captured(patched: _Patche
     import threading
 
     patched.orchestrator.start.return_value = _handles(with_dsns=True)
-    _LiveTable.rows = []
-    late_write = threading.Timer(0.3, lambda: _LiveTable.rows.append({"id": 1, "status": "fulfilled"}))
+    _LiveDataset.records = []
+    late_write = threading.Timer(0.3, lambda: _LiveDataset.records.append({"id": 1, "status": "fulfilled"}))
     original = patched.run_workflows.side_effect
 
     def run_then_write_later(workflows, handles, client=None):  # noqa: ANN001, ANN202
@@ -853,57 +853,57 @@ def test_a_write_landing_after_the_workflow_returns_is_captured(patched: _Patche
 
     patched.run_workflows.side_effect = run_then_write_later
     data = _manifest_dict(with_database=True)
-    data["database"].update({"observe_tables": ["jobs"], "settle_timeout": 3.0, "settle_interval": 0.2})
+    data["database"].update({"observe_datasets": ["jobs"], "settle_timeout": 3.0, "settle_interval": 0.2})
 
-    with patch.object(pipeline_module, "PostgresObserver", _LiveTable):
+    with patch.object(pipeline_module, "PostgresObserver", _LiveDataset):
         list(run_pipeline(parse_manifest(data)))
     late_write.join()
 
     db_diff = patched.compare.call_args.kwargs["database_diff"]
-    assert db_diff.tables["jobs"].inserted == [{"id": 1, "status": "fulfilled"}]
+    assert db_diff.datasets["jobs"].inserted == [{"id": 1, "status": "fulfilled"}]
 
 
 
-# -- table discovery ---------------------------------------------------------------
+# -- dataset discovery ---------------------------------------------------------------
 
 
-def _discovering_observer(tables_by_dsn: dict[str, list[str]]) -> MagicMock:
-    """An observer class whose instances discover the given tables for their dsn."""
+def _discovering_observer(datasets_by_dsn: dict[str, list[str]]) -> MagicMock:
+    """An observer class whose instances discover the given datasets for their dsn."""
 
     def make(dsn: str) -> MagicMock:
         instance = MagicMock()
-        instance.discover_tables.return_value = tables_by_dsn[dsn]
+        instance.discover_datasets.return_value = datasets_by_dsn[dsn]
         return instance
 
     observer_class = MagicMock(side_effect=make)
-    observer_class.diff.return_value = pipeline_module.DBDiff(tables={})
+    observer_class.diff.return_value = pipeline_module.DBDiff(datasets={})
     return observer_class
 
 
-def test_a_manifest_without_observe_tables_observes_every_discovered_table(patched: _Patched) -> None:
+def test_a_manifest_without_observe_datasets_observes_every_discovered_dataset(patched: _Patched) -> None:
     patched.orchestrator.start.return_value = _handles(with_dsns=True)
     data = _manifest_dict(with_database=True)
-    del data["database"]["observe_tables"]
+    del data["database"]["observe_datasets"]
     observer_class = _discovering_observer({BASE_DSN: ["carts", "orders"], TARGET_DSN: ["carts", "orders"]})
 
     with patch.object(pipeline_module, "PostgresObserver", observer_class):
         events = list(run_pipeline(parse_manifest(data)))
 
     before = [e for e in events if e.stage == "observing_database"][0]
-    assert before.data["tables"] == ["carts", "orders"]
+    assert before.data["datasets"] == ["carts", "orders"]
     assert before.data["discovered"] is True
 
 
-def test_each_version_snapshots_only_the_tables_it_has(patched: _Patched) -> None:
+def test_each_version_snapshots_only_the_datasets_it_has(patched: _Patched) -> None:
     patched.orchestrator.start.return_value = _handles(with_dsns=True)
     data = _manifest_dict(with_database=True)
-    data["database"]["observe_tables"] = []
+    data["database"]["observe_datasets"] = []
     instances: dict[str, MagicMock] = {}
-    tables_by_dsn = {BASE_DSN: ["orders"], TARGET_DSN: ["orders", "refunds"]}
+    datasets_by_dsn = {BASE_DSN: ["orders"], TARGET_DSN: ["orders", "refunds"]}
 
     def make(dsn: str) -> MagicMock:
         instance = instances.setdefault(dsn, MagicMock())
-        instance.discover_tables.return_value = tables_by_dsn[dsn]
+        instance.discover_datasets.return_value = datasets_by_dsn[dsn]
         return instance
 
     observer_class = MagicMock(side_effect=make)
@@ -914,16 +914,16 @@ def test_each_version_snapshots_only_the_tables_it_has(patched: _Patched) -> Non
     assert instances[TARGET_DSN].snapshot.call_args.args[0] == ["orders", "refunds"]
     assert instances[TARGET_DSN].settled_snapshot.call_args.args[0] == ["orders", "refunds"]
     before = [e for e in events if e.stage == "observing_database"][0]
-    assert before.data["tables"] == ["orders", "refunds"]
+    assert before.data["datasets"] == ["orders", "refunds"]
 
 
-def test_listed_tables_are_used_as_given_without_discovery(patched: _Patched) -> None:
+def test_listed_datasets_are_used_as_given_without_discovery(patched: _Patched) -> None:
     patched.orchestrator.start.return_value = _handles(with_dsns=True)
     observer_class = MagicMock()
 
     with patch.object(pipeline_module, "PostgresObserver", observer_class):
         events = list(run_pipeline(_manifest(with_database=True)))
 
-    observer_class.return_value.discover_tables.assert_not_called()
+    observer_class.return_value.discover_datasets.assert_not_called()
     assert observer_class.return_value.snapshot.call_args.args[0] == ["carts", "orders"]
     assert [e for e in events if e.stage == "observing_database"][0].data["discovered"] is False

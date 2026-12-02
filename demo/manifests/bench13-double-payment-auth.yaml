@@ -14,7 +14,7 @@ app:
 database:
   type: postgres
   seed: seed.sql
-  observe_tables:
+  observe_datasets:
     - payment_calls
 
 outbound:
@@ -55,5 +55,5 @@ normalize:
     - "*.order_id"
     - "*.id"
   numeric_tolerance: 0.001
-  ignore_row_order:
+  ignore_record_order:
     - payment_calls

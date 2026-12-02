@@ -21,7 +21,7 @@ Orchestrator (orchestrator.py)
 Calibration (calibration.py, driven by pipeline.py)
   - Runs the workflows N times per version (normalize.calibration_runs, default 3;
     the comparison run counts as the Nth), resetting both versions before each run
-  - normalizer.detect_instability per HTTP step and per table; base ∪ target
+  - normalizer.detect_instability per HTTP step and per dataset; base ∪ target
   - N=1 = no calibration (rules only); skipped when attached via --base-url/--target-url
     ↓
 Runner (runner.py)
@@ -31,17 +31,17 @@ Runner (runner.py)
 Observers (observers/)
   - http.py: captures request/response pairs
   - datastore.py: shared Snapshot/DBDiff models plus diff/compare_deltas (pure, engine-agnostic)
-  - postgres.py / mysql.py: snapshot selected tables before/after each workflow (see CONTRIBUTING.md to add another)
+  - postgres.py / mysql.py: snapshot selected datasets before/after each workflow (see CONTRIBUTING.md to add another)
   - proxy.py: intercepts and records outbound HTTP calls
     ↓
 Normalizer (normalizer.py)
-  - Suppresses nondeterministic noise (UUIDs, timestamps, row order)
+  - Suppresses nondeterministic noise (UUIDs, timestamps, record order)
   - detect_instability: finds fields that vary across repeated runs of one version
   - Applies field-level ignore rules from the manifest
     ↓
 Comparator (comparator.py)
   - Diffs normalized observations between base and target
-  - Sets aside fields calibration measured as nondeterministic (per step / per table)
+  - Sets aside fields calibration measured as nondeterministic (per step / per dataset)
   - Produces structured findings with raw evidence
   - noise_summary counts suppressed-by-rule and suppressed-by-measurement separately
 ```
@@ -54,12 +54,23 @@ AI proposes and explains. Deterministic code verifies and decides. The engine mu
 - classifier.py: takes findings + intent → intended/suspicious/noise labels
 - generator.py: reads change + routes + schema → suggested workflows
 
+## Datastore vocabulary
+
+The engine, the API and the manifest use family-neutral words for database
+state, so the same abstraction fits SQL engines and future document or
+key-value stores: a **dataset** is a named group of observed items (a SQL
+table), a **record** is one item (a row), and its **key fields** identify it
+(the primary key columns) — `Snapshot.datasets`, `DatasetDiff`,
+`RecordChange.key`, `observe_datasets`. SQL text inside an observer still
+speaks SQL. Users see their engine's native words in the dashboard (table/row
+for Postgres and MySQL), via the label map in web/frontend/src/lib/surfaces.js.
+
 ## Key design decisions
 
-- **Manifest-driven**: the engine knows nothing about any specific app. Everything comes from the manifest — start command, health check, database seed, tables to observe, outbound services, workflows.
+- **Manifest-driven**: the engine knows nothing about any specific app. Everything comes from the manifest — start command, health check, database seed, datasets to observe, outbound services, workflows.
 - **Noise suppression by measurement**: the pipeline runs the workflows N times against each version (`normalize.calibration_runs`, default 3) from an identical reset state. Any field that varies across those runs is nondeterministic and is suppressed together with the manifest's ignore rules. A field measured as nondeterministic never produces a finding. N=1 turns this off.
-- **Evidence over assertion**: every finding includes the raw data (HTTP response, DB rows, outbound call). Never report a difference without showing the proof.
-- **Observations are a configured surface**: we observe HTTP responses, selected database tables, outbound HTTP calls, logs, and latency. We do NOT claim to observe "everything."
+- **Evidence over assertion**: every finding includes the raw data (HTTP response, DB records, outbound call). Never report a difference without showing the proof.
+- **Observations are a configured surface**: we observe HTTP responses, selected database datasets, outbound HTTP calls, logs, and latency. We do NOT claim to observe "everything."
 
 ## Code rules
 
@@ -92,7 +103,7 @@ app:
 database:
   type: postgres  # or mysql
   seed: seed.sql
-  observe_tables:  # optional; omit to observe every keyed user table
+  observe_datasets:  # optional; omit to observe every keyed user dataset
     - orders
     - payments
     - carts
@@ -136,7 +147,7 @@ normalize:
     - "*.cart_id"
     - "*.order_id"
   numeric_tolerance: 0.001
-  ignore_row_order:
+  ignore_record_order:
     - carts
     - orders
   calibration_runs: 3  # runs per version to measure nondeterminism; 1 = rules only

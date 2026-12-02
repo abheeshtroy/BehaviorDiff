@@ -13,7 +13,7 @@ app:
 database:
   type: postgres
   seed: seed.sql
-  observe_tables:
+  observe_datasets:
     - jobs      # untouched by this workflow: HTTP is the surface under test
 
 compare:

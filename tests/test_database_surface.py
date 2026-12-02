@@ -18,7 +18,7 @@ import pytest
 import cli
 from engine.comparator import Finding, compare
 from engine.manifest import NormalizeConfig
-from engine.observers.datastore import DBDiff, TableDiff
+from engine.observers.datastore import DBDiff, DatasetDiff
 from engine.report import render_report
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,8 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def _diff() -> DBDiff:
     return DBDiff(
-        tables={"orders": TableDiff(inserted=[{"id": 2, "status": "pending"}])},
-        primary_keys={"orders": ["id"]},
+        datasets={"orders": DatasetDiff(inserted=[{"id": 2, "status": "pending"}])},
+        key_fields={"orders": ["id"]},
     )
 
 
@@ -177,34 +177,34 @@ def bench() -> Any:
     return module
 
 
-def _row_inserted(database_type: str) -> Finding:
+def _record_inserted(database_type: str) -> Finding:
     return Finding(
-        category="database", summary="row inserted into orders", severity="added", database_type=database_type
+        category="database", summary="record inserted into orders", severity="added", database_type=database_type
     )
 
 
 def test_bench_expectation_with_an_engine_only_matches_that_engine(bench: Any) -> None:
     expected = bench._parse_expected(
-        {"surface": "database", "type": "row_inserted", "database_type": "mysql"}, "case", 0
+        {"surface": "database", "type": "record_inserted", "database_type": "mysql"}, "case", 0
     )
 
-    assert expected.fits(_row_inserted("mysql"))
-    assert not expected.fits(_row_inserted("postgres"))
+    assert expected.fits(_record_inserted("mysql"))
+    assert not expected.fits(_record_inserted("postgres"))
 
 
 def test_bench_expectation_without_an_engine_matches_any(bench: Any) -> None:
-    expected = bench._parse_expected({"surface": "database", "type": "row_inserted"}, "case", 0)
+    expected = bench._parse_expected({"surface": "database", "type": "record_inserted"}, "case", 0)
 
-    assert expected.fits(_row_inserted("mysql"))
-    assert expected.fits(_row_inserted("postgres"))
+    assert expected.fits(_record_inserted("mysql"))
+    assert expected.fits(_record_inserted("postgres"))
 
 
 @pytest.mark.parametrize(
     ("item", "message"),
     [
         ({"surface": "http", "type": "status_change", "database_type": "mysql"}, "only applies"),
-        ({"surface": "database", "type": "row_inserted", "database_type": "oracle"}, "must be one of"),
-        ({"surface": "postgres", "type": "row_inserted"}, "'surface' must be one of"),
+        ({"surface": "database", "type": "record_inserted", "database_type": "oracle"}, "must be one of"),
+        ({"surface": "postgres", "type": "record_inserted"}, "'surface' must be one of"),
     ],
 )
 def test_bench_rejects_bad_database_expectations(bench: Any, item: dict[str, Any], message: str) -> None:

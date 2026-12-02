@@ -20,7 +20,7 @@ def _valid_manifest_dict() -> dict[str, Any]:
         "database": {
             "type": "postgres",
             "seed": "seed.sql",
-            "observe_tables": ["orders", "payments", "carts"],
+            "observe_datasets": ["orders", "payments", "carts"],
         },
         "outbound": {
             "services": [
@@ -68,7 +68,7 @@ def _valid_manifest_dict() -> dict[str, Any]:
             "ignore_fields": ["*.created_at", "*.updated_at", "*.id"],
             "uuid_fields": ["*.cart_id", "*.order_id"],
             "numeric_tolerance": 0.001,
-            "ignore_row_order": ["carts", "orders"],
+            "ignore_record_order": ["carts", "orders"],
         },
     }
 
@@ -82,7 +82,7 @@ class TestValidManifest:
         assert manifest.app.port == 8000
         assert manifest.app.dockerfile == "Dockerfile"
         assert manifest.database is not None
-        assert manifest.database.observe_tables == ["orders", "payments", "carts"]
+        assert manifest.database.observe_datasets == ["orders", "payments", "carts"]
         assert manifest.outbound is not None
         assert manifest.outbound.services[0].mock_responses["POST /v1/authorize"].status == 200
         assert manifest.compare.base_ref == "main"
@@ -172,14 +172,14 @@ class TestMissingRequiredFields:
         with pytest.raises(ManifestError):
             parse_manifest(data)
 
-    def test_database_without_observe_tables_observes_all(self) -> None:
+    def test_database_without_observe_datasets_observes_all(self) -> None:
         data = _valid_manifest_dict()
-        del data["database"]["observe_tables"]
+        del data["database"]["observe_datasets"]
 
         manifest = parse_manifest(data)
 
         assert manifest.database is not None
-        assert manifest.database.observe_tables == []
+        assert manifest.database.observe_datasets == []
 
 
 class TestWrongTypes:
@@ -204,9 +204,9 @@ class TestWrongTypes:
         with pytest.raises(ManifestError):
             parse_manifest(data)
 
-    def test_observe_tables_as_string_raises(self) -> None:
+    def test_observe_datasets_as_string_raises(self) -> None:
         data = _valid_manifest_dict()
-        data["database"]["observe_tables"] = "orders"
+        data["database"]["observe_datasets"] = "orders"
 
         with pytest.raises(ManifestError):
             parse_manifest(data)

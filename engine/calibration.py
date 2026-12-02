@@ -17,12 +17,12 @@ Instability is scoped as narrowly as it was measured:
   - HTTP, per (workflow, step_index). Each run of a step is observed as
     {"status": ..., "headers": {...}, "body": ...}, so unstable paths read
     "status", "headers.date", "body.items[0].price".
-  - Database, per table. Each run's delta for a table is observed as
-    {"inserted": [...], "deleted": [...], "modified": [...after rows...]},
+  - Database, per dataset. Each run's delta for a dataset is observed as
+    {"inserted": [...], "deleted": [...], "modified": [...after records...]},
     and an unstable path is reduced to the column it ends in, since a delta's
-    row positions mean nothing to the comparator.
+    record positions mean nothing to the comparator.
 
-A field unstable in one step or table is suppressed only there. The unstable
+A field unstable in one step or dataset is suppressed only there. The unstable
 sets of base and target are unioned: noise in either version is noise.
 """
 
@@ -36,14 +36,14 @@ from pydantic import BaseModel, Field
 
 from engine.manifest import NormalizeConfig
 from engine.normalizer import detect_instability
-from engine.observers.datastore import DBDiff, TableDiff
+from engine.observers.datastore import DatasetDiff, DBDiff
 from engine.observers.http import HttpObservation
 
 log = structlog.get_logger(__name__)
 
-# A database delta path is "<kind>[<row>].<column path>"; the column path is
+# A database delta path is "<kind>[<record>].<column path>"; the column path is
 # what the comparator can act on.
-_DELTA_ROW_PREFIX = re.compile(r"^(?:inserted|deleted|modified)\[\d+\]\.?")
+_DELTA_RECORD_PREFIX = re.compile(r"^(?:inserted|deleted|modified)\[\d+\]\.?")
 
 
 class MeasuredInstability(BaseModel):
@@ -54,14 +54,14 @@ class MeasuredInstability(BaseModel):
     # workflow name -> step index -> unstable paths in the step's
     # {"status", "headers", "body"} observation.
     http: dict[str, dict[int, set[str]]] = Field(default_factory=dict)
-    # table -> unstable column paths.
+    # dataset -> unstable column paths.
     database: dict[str, set[str]] = Field(default_factory=dict)
 
     def http_paths(self, workflow: str, step_index: int) -> set[str]:
         return self.http.get(workflow, {}).get(step_index, set())
 
-    def database_columns(self, table: str) -> set[str]:
-        return self.database.get(table, set())
+    def database_columns(self, dataset: str) -> set[str]:
+        return self.database.get(dataset, set())
 
     @property
     def unstable_field_count(self) -> int:
@@ -74,16 +74,16 @@ def http_sample(observation: HttpObservation) -> dict[str, Any]:
     return {"status": observation.status_code, "headers": observation.headers, "body": observation.body}
 
 
-def database_sample(table_diff: TableDiff) -> dict[str, Any]:
-    """One table's delta as calibration sees it.
+def database_sample(dataset_diff: DatasetDiff) -> dict[str, Any]:
+    """One dataset's delta as calibration sees it.
 
-    A modified row is represented by its after values: every run starts from
+    A modified record is represented by its after values: every run starts from
     the same seed, so the before side is the seed and cannot vary.
     """
     return {
-        "inserted": table_diff.inserted,
-        "deleted": table_diff.deleted,
-        "modified": [change.after for change in table_diff.modified],
+        "inserted": dataset_diff.inserted,
+        "deleted": dataset_diff.deleted,
+        "modified": [change.after for change in dataset_diff.modified],
     }
 
 
@@ -139,19 +139,19 @@ class CalibrationSamples:
             deltas = self._database[label]
             if not deltas:
                 continue
-            tables = sorted({table for delta in deltas for table in delta.tables})
-            for table in tables:
-                runs = [database_sample(delta.tables.get(table, TableDiff())) for delta in deltas]
+            datasets = sorted({dataset for delta in deltas for dataset in delta.datasets})
+            for dataset in datasets:
+                runs = [database_sample(delta.datasets.get(dataset, DatasetDiff())) for delta in deltas]
                 columns = {_column_of(path) for path in detect_instability(runs, config)}
                 columns.discard("")
                 if columns:
-                    measured.database.setdefault(table, set()).update(columns)
+                    measured.database.setdefault(dataset, set()).update(columns)
 
         log.info(
             "calibration measured",
             runs=self.runs,
             unstable_http_steps=sum(len(steps) for steps in measured.http.values()),
-            unstable_tables=len(measured.database),
+            unstable_datasets=len(measured.database),
             unstable_fields=measured.unstable_field_count,
         )
         return measured
@@ -168,7 +168,7 @@ def _group_http(runs: list[list[HttpObservation]]) -> dict[tuple[str, int], list
 
 
 def _column_of(delta_path: str) -> str:
-    return _DELTA_ROW_PREFIX.sub("", delta_path, count=1)
+    return _DELTA_RECORD_PREFIX.sub("", delta_path, count=1)
 
 
 def _leaves(value: Any, path: str, out: dict[str, Any]) -> None:
@@ -208,7 +208,7 @@ def differs_outside(base: Any, target: Any, unstable: set[str], prefix: str = ""
 
     Both values should already be normalized by the manifest's rules. prefix
     names the values' own path in the space the unstable paths were measured
-    in ("body" for an HTTP body, "" for a database row).
+    in ("body" for an HTTP body, "" for a database record).
     """
     covered = _with_ancestors(unstable)
     if unstable and (prefix == "" or any(path.startswith((f"{prefix}.", f"{prefix}[")) for path in unstable)):

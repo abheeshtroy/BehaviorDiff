@@ -21,8 +21,8 @@ from engine.observers.postgres import (
 )
 
 
-def _snapshot(tables: dict[str, list[dict]], primary_keys: dict[str, list[str]]) -> PostgresSnapshot:
-    return PostgresSnapshot(tables=tables, primary_keys=primary_keys)
+def _snapshot(tables: dict[str, list[dict]], key_fields: dict[str, list[str]]) -> PostgresSnapshot:
+    return PostgresSnapshot(datasets=tables, key_fields=key_fields)
 
 
 def _delta(table: str, pk_columns: list[str], before_rows: list[dict], after_rows: list[dict]) -> PostgresDiff:
@@ -35,7 +35,7 @@ def _delta(table: str, pk_columns: list[str], before_rows: list[dict], after_row
 # -- diff(): inserted / deleted / modified -----------------------------------
 
 
-def test_diff_detects_inserted_row() -> None:
+def test_diff_detects_inserted_record() -> None:
     before = _snapshot({"orders": [{"id": 1, "status": "pending"}]}, {"orders": ["id"]})
     after = _snapshot(
         {"orders": [{"id": 1, "status": "pending"}, {"id": 2, "status": "pending"}]},
@@ -44,12 +44,12 @@ def test_diff_detects_inserted_row() -> None:
 
     diff = PostgresObserver.diff(before, after)
 
-    assert diff.tables["orders"].inserted == [{"id": 2, "status": "pending"}]
-    assert diff.tables["orders"].deleted == []
-    assert diff.tables["orders"].modified == []
+    assert diff.datasets["orders"].inserted == [{"id": 2, "status": "pending"}]
+    assert diff.datasets["orders"].deleted == []
+    assert diff.datasets["orders"].modified == []
 
 
-def test_diff_detects_deleted_row() -> None:
+def test_diff_detects_deleted_record() -> None:
     before = _snapshot(
         {"orders": [{"id": 1, "status": "pending"}, {"id": 2, "status": "pending"}]},
         {"orders": ["id"]},
@@ -58,36 +58,36 @@ def test_diff_detects_deleted_row() -> None:
 
     diff = PostgresObserver.diff(before, after)
 
-    assert diff.tables["orders"].deleted == [{"id": 2, "status": "pending"}]
-    assert diff.tables["orders"].inserted == []
-    assert diff.tables["orders"].modified == []
+    assert diff.datasets["orders"].deleted == [{"id": 2, "status": "pending"}]
+    assert diff.datasets["orders"].inserted == []
+    assert diff.datasets["orders"].modified == []
 
 
-def test_diff_detects_modified_row_with_old_and_new_values() -> None:
+def test_diff_detects_modified_record_with_old_and_new_values() -> None:
     before = _snapshot({"orders": [{"id": 1, "status": "pending"}]}, {"orders": ["id"]})
     after = _snapshot({"orders": [{"id": 1, "status": "shipped"}]}, {"orders": ["id"]})
 
     diff = PostgresObserver.diff(before, after)
 
-    [modified] = diff.tables["orders"].modified
-    assert modified.primary_key == {"id": 1}
+    [modified] = diff.datasets["orders"].modified
+    assert modified.key == {"id": 1}
     assert modified.before == {"id": 1, "status": "pending"}
     assert modified.after == {"id": 1, "status": "shipped"}
 
 
-def test_diff_unchanged_row_produces_no_findings() -> None:
+def test_diff_unchanged_record_produces_no_findings() -> None:
     row = {"id": 1, "status": "pending"}
     before = _snapshot({"orders": [row]}, {"orders": ["id"]})
     after = _snapshot({"orders": [dict(row)]}, {"orders": ["id"]})
 
     diff = PostgresObserver.diff(before, after)
 
-    assert diff.tables["orders"].inserted == []
-    assert diff.tables["orders"].deleted == []
-    assert diff.tables["orders"].modified == []
+    assert diff.datasets["orders"].inserted == []
+    assert diff.datasets["orders"].deleted == []
+    assert diff.datasets["orders"].modified == []
 
 
-def test_diff_handles_multiple_tables_independently() -> None:
+def test_diff_handles_multiple_datasets_independently() -> None:
     before = _snapshot(
         {
             "orders": [{"id": 1, "status": "pending"}],
@@ -105,11 +105,11 @@ def test_diff_handles_multiple_tables_independently() -> None:
 
     diff = PostgresObserver.diff(before, after)
 
-    assert len(diff.tables["orders"].modified) == 1
-    assert diff.tables["payments"].modified == []
+    assert len(diff.datasets["orders"].modified) == 1
+    assert diff.datasets["payments"].modified == []
 
 
-def test_diff_composite_primary_key() -> None:
+def test_diff_composite_key_fields() -> None:
     before = _snapshot(
         {"cart_items": [{"cart_id": 1, "sku": "SHOE-42", "qty": 1}]},
         {"cart_items": ["cart_id", "sku"]},
@@ -121,8 +121,8 @@ def test_diff_composite_primary_key() -> None:
 
     diff = PostgresObserver.diff(before, after)
 
-    [modified] = diff.tables["cart_items"].modified
-    assert modified.primary_key == {"cart_id": 1, "sku": "SHOE-42"}
+    [modified] = diff.datasets["cart_items"].modified
+    assert modified.key == {"cart_id": 1, "sku": "SHOE-42"}
     assert modified.before["qty"] == 1
     assert modified.after["qty"] == 2
 
@@ -130,23 +130,23 @@ def test_diff_composite_primary_key() -> None:
 # -- diff(): error cases -------------------------------------------------------
 
 
-def test_diff_raises_when_tables_differ_between_snapshots() -> None:
+def test_diff_raises_when_datasets_differ_between_snapshots() -> None:
     before = _snapshot({"orders": []}, {"orders": ["id"]})
     after = _snapshot({"payments": []}, {"payments": ["id"]})
 
-    with pytest.raises(PostgresObserverError, match="different tables"):
+    with pytest.raises(PostgresObserverError, match="different datasets"):
         PostgresObserver.diff(before, after)
 
 
-def test_diff_raises_when_primary_keys_differ_between_snapshots() -> None:
+def test_diff_raises_when_key_fields_differ_between_snapshots() -> None:
     before = _snapshot({"orders": []}, {"orders": ["id"]})
     after = _snapshot({"orders": []}, {"orders": ["order_id"]})
 
-    with pytest.raises(PostgresObserverError, match="primary key columns differ"):
+    with pytest.raises(PostgresObserverError, match="key fields differ"):
         PostgresObserver.diff(before, after)
 
 
-def test_diff_raises_when_row_missing_primary_key_column() -> None:
+def test_diff_raises_when_record_missing_key_field() -> None:
     before = _snapshot({"orders": [{"status": "pending"}]}, {"orders": ["id"]})
     after = _snapshot({"orders": [{"status": "pending"}]}, {"orders": ["id"]})
 
@@ -173,9 +173,9 @@ def test_compare_deltas_identical_deltas_produce_no_findings() -> None:
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta)
 
-    assert result.tables["orders"].inserted == []
-    assert result.tables["orders"].deleted == []
-    assert result.tables["orders"].modified == []
+    assert result.datasets["orders"].inserted == []
+    assert result.datasets["orders"].deleted == []
+    assert result.datasets["orders"].modified == []
 
 
 def test_compare_deltas_insert_asymmetry_only_base_is_deleted_finding() -> None:
@@ -184,9 +184,9 @@ def test_compare_deltas_insert_asymmetry_only_base_is_deleted_finding() -> None:
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta)
 
-    assert result.tables["orders"].deleted == [{"id": 1, "status": "pending"}]
-    assert result.tables["orders"].inserted == []
-    assert result.tables["orders"].modified == []
+    assert result.datasets["orders"].deleted == [{"id": 1, "status": "pending"}]
+    assert result.datasets["orders"].inserted == []
+    assert result.datasets["orders"].modified == []
 
 
 def test_compare_deltas_insert_asymmetry_only_target_is_inserted_finding() -> None:
@@ -195,23 +195,23 @@ def test_compare_deltas_insert_asymmetry_only_target_is_inserted_finding() -> No
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta)
 
-    assert result.tables["orders"].inserted == [{"id": 1, "status": "pending"}]
-    assert result.tables["orders"].deleted == []
-    assert result.tables["orders"].modified == []
+    assert result.datasets["orders"].inserted == [{"id": 1, "status": "pending"}]
+    assert result.datasets["orders"].deleted == []
+    assert result.datasets["orders"].modified == []
 
 
-def test_compare_deltas_both_insert_same_pk_different_values_is_modified() -> None:
+def test_compare_deltas_both_insert_same_key_different_values_is_modified() -> None:
     base_delta = _delta("orders", ["id"], [], [{"id": 1, "status": "pending"}])
     target_delta = _delta("orders", ["id"], [], [{"id": 1, "status": "cancelled"}])
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta)
 
-    [modified] = result.tables["orders"].modified
-    assert modified.primary_key == {"id": 1}
+    [modified] = result.datasets["orders"].modified
+    assert modified.key == {"id": 1}
     assert modified.before == {"id": 1, "status": "pending"}
     assert modified.after == {"id": 1, "status": "cancelled"}
-    assert result.tables["orders"].inserted == []
-    assert result.tables["orders"].deleted == []
+    assert result.datasets["orders"].inserted == []
+    assert result.datasets["orders"].deleted == []
 
 
 def test_compare_deltas_delete_asymmetry_only_base_is_inserted_finding() -> None:
@@ -221,9 +221,9 @@ def test_compare_deltas_delete_asymmetry_only_base_is_inserted_finding() -> None
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta)
 
-    assert result.tables["orders"].inserted == [{"id": 1, "status": "pending"}]
-    assert result.tables["orders"].deleted == []
-    assert result.tables["orders"].modified == []
+    assert result.datasets["orders"].inserted == [{"id": 1, "status": "pending"}]
+    assert result.datasets["orders"].deleted == []
+    assert result.datasets["orders"].modified == []
 
 
 def test_compare_deltas_delete_asymmetry_only_target_is_deleted_finding() -> None:
@@ -232,9 +232,9 @@ def test_compare_deltas_delete_asymmetry_only_target_is_deleted_finding() -> Non
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta)
 
-    assert result.tables["orders"].deleted == [{"id": 1, "status": "pending"}]
-    assert result.tables["orders"].inserted == []
-    assert result.tables["orders"].modified == []
+    assert result.datasets["orders"].deleted == [{"id": 1, "status": "pending"}]
+    assert result.datasets["orders"].inserted == []
+    assert result.datasets["orders"].modified == []
 
 
 def test_compare_deltas_modify_only_one_side_is_modified_finding() -> None:
@@ -243,8 +243,8 @@ def test_compare_deltas_modify_only_one_side_is_modified_finding() -> None:
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta)
 
-    [modified] = result.tables["orders"].modified
-    assert modified.primary_key == {"id": 1}
+    [modified] = result.datasets["orders"].modified
+    assert modified.key == {"id": 1}
     assert modified.before == {"id": 1, "status": "shipped"}
     assert modified.after == {"id": 1, "status": "pending"}
 
@@ -255,8 +255,8 @@ def test_compare_deltas_modify_both_sides_compares_after_values() -> None:
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta)
 
-    [modified] = result.tables["orders"].modified
-    assert modified.primary_key == {"id": 1}
+    [modified] = result.datasets["orders"].modified
+    assert modified.key == {"id": 1}
     assert modified.before == {"id": 1, "status": "shipped"}
     assert modified.after == {"id": 1, "status": "cancelled"}
 
@@ -277,7 +277,7 @@ def test_compare_deltas_mixed_scenario_across_multiple_categories() -> None:
     )
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta)
-    table = result.tables["orders"]
+    table = result.datasets["orders"]
 
     # base deleted id=1, target kept it -> still exists on target's side -> "inserted"
     assert {"id": 1, "status": "pending"} in table.inserted
@@ -289,7 +289,7 @@ def test_compare_deltas_mixed_scenario_across_multiple_categories() -> None:
     assert table.modified == []
 
 
-def test_compare_deltas_identical_row_with_different_random_uuid_pk_produces_no_findings() -> None:
+def test_compare_deltas_identical_record_with_different_random_uuid_key_produces_no_findings() -> None:
     """Reproduces the Scenario 3 bug: each version's server generates its own
     random UUID for a new row's primary key (and any foreign key), so the raw
     values never match across two separate databases even when the row is,
@@ -323,12 +323,12 @@ def test_compare_deltas_identical_row_with_different_random_uuid_pk_produces_no_
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta, config=NormalizeConfig())
 
-    assert result.tables["orders"].inserted == []
-    assert result.tables["orders"].deleted == []
-    assert result.tables["orders"].modified == []
+    assert result.datasets["orders"].inserted == []
+    assert result.datasets["orders"].deleted == []
+    assert result.datasets["orders"].modified == []
 
 
-def test_compare_deltas_random_uuid_pk_with_genuinely_different_content_is_modified() -> None:
+def test_compare_deltas_random_uuid_key_with_genuinely_different_content_is_modified() -> None:
     """Same random-pk situation, but the row really is different this time --
     should still surface as exactly one modified finding, not an add+delete."""
     base_delta = _delta(
@@ -346,11 +346,11 @@ def test_compare_deltas_random_uuid_pk_with_genuinely_different_content_is_modif
 
     result = PostgresObserver.compare_deltas(base_delta, target_delta, config=NormalizeConfig())
 
-    [modified] = result.tables["orders"].modified
+    [modified] = result.datasets["orders"].modified
     assert modified.before["status"] == "confirmed"
     assert modified.after["status"] == "cancelled"
-    assert result.tables["orders"].inserted == []
-    assert result.tables["orders"].deleted == []
+    assert result.datasets["orders"].inserted == []
+    assert result.datasets["orders"].deleted == []
 
 
 # -- snapshot(): mocked psycopg connection -------------------------------------
@@ -364,7 +364,7 @@ def _mock_cursor(fetchall_result: list) -> MagicMock:
     return cursor
 
 
-def test_snapshot_reads_rows_and_primary_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_snapshot_reads_records_and_key_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     pk_cursor = _mock_cursor([("id",)])
     rows_cursor = _mock_cursor([{"id": 1, "status": "pending"}])
 
@@ -378,8 +378,8 @@ def test_snapshot_reads_rows_and_primary_keys(monkeypatch: pytest.MonkeyPatch) -
     observer = PostgresObserver(dsn="postgresql://fake")
     snapshot = observer.snapshot(["orders"])
 
-    assert snapshot.tables == {"orders": [{"id": 1, "status": "pending"}]}
-    assert snapshot.primary_keys == {"orders": ["id"]}
+    assert snapshot.datasets == {"orders": [{"id": 1, "status": "pending"}]}
+    assert snapshot.key_fields == {"orders": ["id"]}
 
 
 def test_snapshot_raises_when_table_has_no_primary_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -432,7 +432,7 @@ def test_primary_key_discovery_is_scoped_to_the_current_schema(monkeypatch: pyte
 
 
 
-# -- list_tables / primary_keys ------------------------------------------------------
+# -- list_datasets / key_fields ------------------------------------------------------
 
 
 def _conn_with(*cursors: MagicMock) -> MagicMock:
@@ -443,11 +443,11 @@ def _conn_with(*cursors: MagicMock) -> MagicMock:
     return conn
 
 
-def test_list_tables_reads_base_tables_of_the_current_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_list_datasets_reads_base_tables_of_the_current_schema(monkeypatch: pytest.MonkeyPatch) -> None:
     cursor = _mock_cursor([("carts",), ("orders",)])
     monkeypatch.setattr(pg_module.psycopg, "connect", MagicMock(return_value=_conn_with(cursor)))
 
-    tables = PostgresObserver(dsn="postgresql://fake").list_tables()
+    tables = PostgresObserver(dsn="postgresql://fake").list_datasets()
 
     assert tables == ["carts", "orders"]
     query = cursor.execute.call_args.args[0]
@@ -455,19 +455,19 @@ def test_list_tables_reads_base_tables_of_the_current_schema(monkeypatch: pytest
     assert "table_type = 'BASE TABLE'" in query
 
 
-def test_primary_keys_reports_an_empty_key_for_a_keyless_table(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_key_fields_reports_an_empty_key_for_a_keyless_table(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = _conn_with(_mock_cursor([("id",)]), _mock_cursor([]))
     monkeypatch.setattr(pg_module.psycopg, "connect", MagicMock(return_value=conn))
 
-    keys = PostgresObserver(dsn="postgresql://fake").primary_keys(["orders", "audit_log"])
+    keys = PostgresObserver(dsn="postgresql://fake").key_fields(["orders", "audit_log"])
 
     assert keys == {"orders": ["id"], "audit_log": []}
 
 
-def test_list_tables_wraps_psycopg_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_list_datasets_wraps_psycopg_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     import psycopg
 
     monkeypatch.setattr(pg_module.psycopg, "connect", MagicMock(side_effect=psycopg.OperationalError("down")))
 
     with pytest.raises(PostgresObserverError, match="failed to list tables"):
-        PostgresObserver(dsn="postgresql://fake").list_tables()
+        PostgresObserver(dsn="postgresql://fake").list_datasets()

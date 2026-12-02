@@ -16,8 +16,12 @@ on snapshots without knowing which engine produced them.
    accept it, since all three use that literal.
 
 2. **Observer.** Create `engine/observers/<name>.py` with a class that
-   subclasses `DatastoreObserver` and implements `snapshot(tables) -> Snapshot`,
-   `list_tables() -> list[str]` and `primary_keys(tables) -> dict[str, list[str]]`:
+   subclasses `DatastoreObserver` and implements `snapshot(datasets) -> Snapshot`,
+   `list_datasets() -> list[str]` and `key_fields(datasets) -> dict[str, list[str]]`.
+   The seam speaks neutral terms: a *dataset* is what your engine groups
+   records in (a SQL table), a *record* is one item (a row), and its *key
+   fields* identify it (the primary key columns). Inside the observer, the SQL
+   still speaks SQL.
    - Connect from the DSN the orchestrator hands back.
    - Discover each table's primary key, **scoped to the connected
      database/schema** (Postgres uses `current_schema()`, MySQL uses
@@ -27,14 +31,14 @@ on snapshots without knowing which engine produced them.
      identifier rules. Never splice a raw name into the SQL.
    - Raise a subclass of `DatastoreObserverError` with context on any driver
      error, or when a table has no primary key.
-   - `list_tables()` returns every base table (no views) in the same scope
+   - `list_datasets()` returns every base table (no views) in the same scope
      `snapshot()` resolves unqualified names in, sorted. Scoping it that way
      also keeps the engine's system catalogs out. This is what a manifest that
-     omits `observe_tables` observes.
-   - `primary_keys(tables)` returns each table's key columns in key order, and
-     `[]` for a table without one. `discover_tables()` on the base class uses it
-     to skip a discovered keyless table with a warning; a table the manifest
-     names explicitly still fails in `snapshot()`.
+     omits `observe_datasets` observes.
+   - `key_fields(datasets)` returns each table's key columns in key order, and
+     `[]` for a table without one. `discover_datasets()` on the base class uses
+     it to skip a discovered keyless dataset with a warning; a dataset the
+     manifest names explicitly still fails in `snapshot()`.
 
    Then add the class to `_datastore_observer()` in `engine/pipeline.py`.
 
@@ -53,10 +57,13 @@ on snapshots without knowing which engine produced them.
    - `_database_environment`: `DATABASE_URL` plus the engine's conventional
      variables for the app.
 
-4. **Display name.** Add the engine to `DATABASE_LABELS` in
+4. **Display name and words.** Add the engine to `DATABASE_LABELS` in
    `web/frontend/src/lib/surfaces.js` and `_DATABASE_LABELS` in
    `engine/report.py`. An engine missing from either still renders, just under
-   its raw `database_type` value.
+   its raw `database_type` value. Add its native words for a dataset and a
+   record to `DATASTORE_VOCABULARY` in the same `surfaces.js` (a SQL engine:
+   `{ dataset: "table", record: "row" }`), so the dashboard shows findings in
+   them; without an entry it shows the neutral words.
 
 5. **Driver.** Add the Python driver to `dependencies` in `pyproject.toml`.
 

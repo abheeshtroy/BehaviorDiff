@@ -3,7 +3,7 @@
 # The MySQL case, against demo/stock-api-mysql. The order response is the same
 # on both versions — same id, same sku, same "placed" status — so HTTP sees
 # nothing. Base decrements inventory.on_hand and target doesn't, which only the
-# database surface can show: one row_modified finding on inventory, badged
+# database surface can show: one record_modified finding on inventory, badged
 # MySQL via its database_type.
 app:
   name: stock-api
@@ -15,7 +15,7 @@ app:
 database:
   type: mysql
   seed: seed.sql
-  observe_tables:
+  observe_datasets:
     - inventory
     - orders
 

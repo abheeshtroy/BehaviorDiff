@@ -183,5 +183,5 @@ class TestManifestsMatchTheRepo:
             if manifest.database is None:
                 continue
             seed_sql = seeds[_is_mysql(path)]
-            for table in manifest.database.observe_tables:
+            for table in manifest.database.observe_datasets:
                 assert f"create table if not exists {table}" in seed_sql, f"{path.name}: {table}"

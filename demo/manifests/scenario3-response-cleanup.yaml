@@ -8,7 +8,7 @@ app:
 database:
   type: postgres
   seed: seed.sql
-  observe_tables:
+  observe_datasets:
     - orders
 
 compare:

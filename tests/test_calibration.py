@@ -12,7 +12,7 @@ import pytest
 
 from engine.calibration import CalibrationSamples, MeasuredInstability, differs_outside
 from engine.manifest import NormalizeConfig
-from engine.observers.datastore import DBDiff, RowChange, TableDiff
+from engine.observers.datastore import DBDiff, RecordChange, DatasetDiff
 from engine.observers.http import HttpObservation
 
 
@@ -23,10 +23,10 @@ def _obs(body: Any, *, status: int = 200, headers: dict[str, str] | None = None,
     )
 
 
-def _delta(inserted: list[dict[str, Any]] | None = None, modified: list[RowChange] | None = None) -> DBDiff:
+def _delta(inserted: list[dict[str, Any]] | None = None, modified: list[RecordChange] | None = None) -> DBDiff:
     return DBDiff(
-        tables={"orders": TableDiff(inserted=inserted or [], modified=modified or [])},
-        primary_keys={"orders": ["id"]},
+        datasets={"orders": DatasetDiff(inserted=inserted or [], modified=modified or [])},
+        key_fields={"orders": ["id"]},
     )
 
 
@@ -129,7 +129,7 @@ def test_a_step_missing_from_some_runs_fails_loudly() -> None:
 # -- database -------------------------------------------------------------------
 
 
-def test_a_column_varying_across_runs_is_unstable_for_its_table() -> None:
+def test_a_column_varying_across_runs_is_unstable_for_its_dataset() -> None:
     samples = CalibrationSamples()
     for token in ("a", "b", "c"):
         samples.add_run([], [], _delta([{"id": 1, "token": token, "total": 5}]), _delta([{"id": 1, "token": "x", "total": 5}]))
@@ -140,10 +140,10 @@ def test_a_column_varying_across_runs_is_unstable_for_its_table() -> None:
     assert measured.database_columns("payments") == set()
 
 
-def test_a_modified_row_is_measured_by_its_after_values() -> None:
+def test_a_modified_record_is_measured_by_its_after_values() -> None:
     samples = CalibrationSamples()
     for seen in (1, 2):
-        change = RowChange(primary_key={"id": 1}, before={"id": 1, "seen": 0}, after={"id": 1, "seen": seen})
+        change = RecordChange(key={"id": 1}, before={"id": 1, "seen": 0}, after={"id": 1, "seen": seen})
         samples.add_run([], [], _delta(modified=[change]), _delta(modified=[change]))
 
     measured = samples.measure(NormalizeConfig())

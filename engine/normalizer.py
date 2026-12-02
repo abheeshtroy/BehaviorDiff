@@ -1,9 +1,9 @@
 """Normalizer: suppresses nondeterministic noise in raw observation data.
 
 Applies the manifest's NormalizeConfig to raw observation data (HTTP bodies,
-Postgres rows, or any nested JSON-like structure of dicts/lists/scalars):
-field ignoring, UUID remapping, and numeric tolerance. Row ordering and
-instability detection operate one level up, over whole rows and whole runs
+database records, or any nested JSON-like structure of dicts/lists/scalars):
+field ignoring, UUID remapping, and numeric tolerance. Record ordering and
+instability detection operate one level up, over whole records and whole runs
 rather than individual values.
 
 Field paths are dot-joined key names (list indices appended as "[N]"), with
@@ -155,20 +155,22 @@ class Normalizer:
         return rounded
 
 
-def _row_sort_key(row: dict[str, Any]) -> tuple[tuple[str, str], ...]:
-    return tuple(sorted((key, repr(value)) for key, value in row.items()))
+def _record_sort_key(record: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    return tuple(sorted((key, repr(value)) for key, value in record.items()))
 
 
-def normalize_rows(table: str, rows: list[dict[str, Any]], config: NormalizeConfig) -> list[dict[str, Any]]:
-    """Sort rows by their values for tables where row order is nondeterministic.
+def normalize_records(
+    dataset: str, records: list[dict[str, Any]], config: NormalizeConfig
+) -> list[dict[str, Any]]:
+    """Sort records by their values for datasets where record order is nondeterministic.
 
-    Only applies to tables listed in config.ignore_row_order; other tables
-    are returned in their original order, since sorting them would hide a
-    real ordering regression instead of suppressing noise.
+    Only applies to datasets listed in config.ignore_record_order; other
+    datasets are returned in their original order, since sorting them would
+    hide a real ordering regression instead of suppressing noise.
     """
-    if table not in config.ignore_row_order:
-        return list(rows)
-    return sorted(rows, key=_row_sort_key)
+    if dataset not in config.ignore_record_order:
+        return list(records)
+    return sorted(records, key=_record_sort_key)
 
 
 def _flatten(value: Any, path: str, out: dict[str, Any]) -> None:

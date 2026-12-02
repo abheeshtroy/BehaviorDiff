@@ -1,7 +1,8 @@
 """Postgres observer: snapshots selected tables from a live Postgres database.
 
-A snapshot is a raw ``SELECT *`` of each observed table, plus the primary
-key columns discovered from information_schema. Diffing is shared with every
+A snapshot is a raw ``SELECT *`` of each observed table (the datastore seam's
+*dataset*), plus its primary key columns (the seam's *key fields*) discovered
+from information_schema. Diffing is shared with every
 other datastore and lives in engine.observers.datastore — it is a pure
 function over two snapshots and never touches the database.
 """
@@ -19,9 +20,9 @@ from engine.observers.datastore import (
     DatastoreObserver,
     DatastoreObserverError,
     DBDiff,
-    RowChange,
+    DatasetDiff,
+    RecordChange,
     Snapshot,
-    TableDiff,
 )
 
 log = structlog.get_logger(__name__)
@@ -38,8 +39,8 @@ __all__ = [
     "PostgresObserver",
     "PostgresObserverError",
     "PostgresSnapshot",
-    "RowChange",
-    "TableDiff",
+    "RecordChange",
+    "DatasetDiff",
 ]
 
 
@@ -49,31 +50,31 @@ class PostgresObserver(DatastoreObserver):
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
 
-    def snapshot(self, tables: list[str]) -> Snapshot:
-        """Read all rows from the given tables, keyed by table name.
+    def snapshot(self, datasets: list[str]) -> Snapshot:
+        """Read every row of the given tables (the observed datasets), keyed by table name.
 
         Raises PostgresObserverError if a table can't be read or has no
         primary key, since row-by-row diffing depends on one.
         """
-        table_rows: dict[str, list[dict[str, Any]]] = {}
-        primary_keys: dict[str, list[str]] = {}
+        records: dict[str, list[dict[str, Any]]] = {}
+        key_fields: dict[str, list[str]] = {}
         try:
             with psycopg.connect(self.dsn) as conn:
-                for table in tables:
-                    pk_columns = self._primary_key_columns(conn, table)
-                    if not pk_columns:
+                for table in datasets:
+                    fields = self._key_fields(conn, table)
+                    if not fields:
                         raise PostgresObserverError(
                             f"table {table!r} has no primary key; row-by-row diffing requires one"
                         )
-                    primary_keys[table] = pk_columns
-                    table_rows[table] = self._fetch_rows(conn, table)
+                    key_fields[table] = fields
+                    records[table] = self._fetch_records(conn, table)
         except psycopg.Error as exc:
-            raise PostgresObserverError(f"failed to snapshot tables {tables}: {exc}") from exc
+            raise PostgresObserverError(f"failed to snapshot tables {datasets}: {exc}") from exc
 
-        log.info("snapshot taken", tables=tables, row_counts={t: len(r) for t, r in table_rows.items()})
-        return Snapshot(tables=table_rows, primary_keys=primary_keys)
+        log.info("snapshot taken", datasets=datasets, record_counts={d: len(r) for d, r in records.items()})
+        return Snapshot(datasets=records, key_fields=key_fields)
 
-    def list_tables(self) -> list[str]:
+    def list_datasets(self) -> list[str]:
         """Base tables in current_schema() — the schema snapshot() reads unqualified names from.
 
         pg_catalog and information_schema are never the current schema of an
@@ -93,14 +94,14 @@ class PostgresObserver(DatastoreObserver):
         except psycopg.Error as exc:
             raise PostgresObserverError(f"failed to list tables: {exc}") from exc
 
-    def primary_keys(self, tables: list[str]) -> dict[str, list[str]]:
+    def key_fields(self, datasets: list[str]) -> dict[str, list[str]]:
         try:
             with psycopg.connect(self.dsn) as conn:
-                return {table: self._primary_key_columns(conn, table) for table in tables}
+                return {table: self._key_fields(conn, table) for table in datasets}
         except psycopg.Error as exc:
-            raise PostgresObserverError(f"failed to read primary keys for {tables}: {exc}") from exc
+            raise PostgresObserverError(f"failed to read primary keys for {datasets}: {exc}") from exc
 
-    def _primary_key_columns(self, conn: psycopg.Connection, table: str) -> list[str]:
+    def _key_fields(self, conn: psycopg.Connection, table: str) -> list[str]:
         # Scoped to current_schema(), the schema an unqualified `SELECT * FROM
         # table` resolves against first: a same-named table in another schema
         # must not lend its key to the one whose rows are fetched.
@@ -120,7 +121,7 @@ class PostgresObserver(DatastoreObserver):
             cur.execute(query, (table,))
             return [row[0] for row in cur.fetchall()]
 
-    def _fetch_rows(self, conn: psycopg.Connection, table: str) -> list[dict[str, Any]]:
+    def _fetch_records(self, conn: psycopg.Connection, table: str) -> list[dict[str, Any]]:
         query = sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(query)

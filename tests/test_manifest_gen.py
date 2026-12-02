@@ -71,7 +71,7 @@ app:
 database:
   type: postgres
   seed: seed.sql
-  observe_tables:
+  observe_datasets:
     - carts
     - orders
 
@@ -454,7 +454,7 @@ def test_system_prompt_carries_the_manifest_schema(sample_repo: Path):
     (call,) = stub.calls
     system = call["system"]
     # The model is told the real schema, not a prose paraphrase of it.
-    assert "observe_tables" in system
+    assert "observe_datasets" in system
     assert "healthcheck" in system
     assert "numeric_tolerance" in system
 

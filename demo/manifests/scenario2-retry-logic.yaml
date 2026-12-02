@@ -8,7 +8,7 @@ app:
 database:
   type: postgres
   seed: seed.sql
-  observe_tables:
+  observe_datasets:
     - orders
     - jobs
 
@@ -40,5 +40,5 @@ normalize:
     - "*.cart_id"
     - "*.order_id"
     - "*.id"
-  ignore_row_order:
+  ignore_record_order:
     - jobs

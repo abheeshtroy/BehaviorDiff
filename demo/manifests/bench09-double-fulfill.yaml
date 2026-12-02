@@ -12,7 +12,7 @@ app:
 database:
   type: postgres
   seed: seed.sql
-  observe_tables:
+  observe_datasets:
     - jobs
 
 compare:
@@ -44,5 +44,5 @@ normalize:
     - "*.order_id"
     - "*.id"
   numeric_tolerance: 0.001
-  ignore_row_order:
+  ignore_record_order:
     - jobs

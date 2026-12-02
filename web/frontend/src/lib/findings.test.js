@@ -4,12 +4,12 @@ import { changeIntent, findingKey, humanizeFinding, runHeadline } from "./findin
 const MANIFEST = "demo/manifests/scenario1-checkout-validation.yaml";
 
 describe("findingKey", () => {
-  it("keys a database row change by its table", () => {
-    expect(findingKey({ category: "database", severity: "added", summary: "row inserted into payment_calls" }))
+  it("keys a database record change by its dataset", () => {
+    expect(findingKey({ category: "database", severity: "added", summary: "record inserted into payment_calls" }))
       .toBe("database:added:payment_calls");
-    expect(findingKey({ category: "database", severity: "removed", summary: "row deleted from carts" }))
+    expect(findingKey({ category: "database", severity: "removed", summary: "record deleted from carts" }))
       .toBe("database:removed:carts");
-    expect(findingKey({ category: "database", severity: "changed", summary: "row modified in carts (pk=1)" }))
+    expect(findingKey({ category: "database", severity: "changed", summary: "record modified in carts (key=1)" }))
       .toBe("database:changed:carts");
   });
 
@@ -41,13 +41,13 @@ describe("findingKey", () => {
 describe("humanizeFinding", () => {
   // These four are the exact summaries a real run of scenario 1 produces.
   it("rewrites the payment_calls insert a real run actually emits", () => {
-    const finding = { category: "database", severity: "added", summary: "row inserted into payment_calls" };
+    const finding = { category: "database", severity: "added", summary: "record inserted into payment_calls" };
     expect(humanizeFinding(finding, MANIFEST)).toBe("Card charged on a rejected order");
   });
 
   it("distinguishes the two carts rows by severity", () => {
-    const added = { category: "database", severity: "added", summary: "row inserted into carts" };
-    const removed = { category: "database", severity: "removed", summary: "row deleted from carts" };
+    const added = { category: "database", severity: "added", summary: "record inserted into carts" };
+    const removed = { category: "database", severity: "removed", summary: "record deleted from carts" };
     expect(humanizeFinding(added, MANIFEST)).toBe("Cart stored with its discount cleared");
     expect(humanizeFinding(removed, MANIFEST)).toBe("The discounted cart no longer exists");
   });
@@ -63,7 +63,7 @@ describe("humanizeFinding", () => {
   });
 
   it("rewrites a raw database summary using the scripted scenario", () => {
-    const finding = { category: "database", severity: "changed", summary: "row modified in carts (pk=1)" };
+    const finding = { category: "database", severity: "changed", summary: "record modified in carts (key=1)" };
     expect(humanizeFinding(finding, MANIFEST)).toBe("Discount silently cleared");
   });
 
@@ -77,13 +77,13 @@ describe("humanizeFinding", () => {
   });
 
   it("matches on an absolute manifest path, not just the relative one", () => {
-    const finding = { category: "database", severity: "changed", summary: "row modified in carts (pk=1)" };
+    const finding = { category: "database", severity: "changed", summary: "record modified in carts (key=1)" };
     const absolute = "/srv/behaviordiff/demo/manifests/scenario1-checkout-validation.yaml";
     expect(humanizeFinding(finding, absolute)).toBe("Discount silently cleared");
   });
 
   it("returns null for a manifest with no scripted scenario", () => {
-    const finding = { category: "database", severity: "added", summary: "row inserted into orders" };
+    const finding = { category: "database", severity: "added", summary: "record inserted into orders" };
     expect(humanizeFinding(finding, "demo/manifests/some-other-app.yaml")).toBeNull();
   });
 
