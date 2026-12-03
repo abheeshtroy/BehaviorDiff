@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from engine.observers.http import HttpObserver, HttpObserverError
+from engine.observers.http import HttpObservation, HttpObserver, HttpObserverError
 from engine.runner import ResponseCapture, StepResult, WorkflowResult
 
 
@@ -173,3 +173,13 @@ def test_diff_raises_when_base_and_target_observe_different_steps() -> None:
 
     with pytest.raises(HttpObserverError, match="different steps"):
         HttpObserver.diff(base_obs, target_obs)
+
+
+def test_a_body_value_changing_type_is_a_difference() -> None:
+    # Python says True == 1 and 2 == 2.0; a typed client does not.
+    def obs(body: object) -> HttpObservation:
+        return HttpObservation(workflow="w", step_index=0, method="GET", path="/x", status_code=200, body=body)
+
+    assert len(HttpObserver.diff([obs({"active": True})], [obs({"active": 1})])) == 1
+    assert len(HttpObserver.diff([obs({"qty": 2})], [obs({"qty": 2.0})])) == 1
+    assert HttpObserver.diff([obs({"a": 1, "b": [2]})], [obs({"b": [2], "a": 1})]) == []

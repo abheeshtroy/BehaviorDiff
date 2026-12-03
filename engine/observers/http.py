@@ -19,6 +19,19 @@ from engine.runner import ResponseCapture, StepResult, WorkflowResult
 log = structlog.get_logger(__name__)
 
 
+def _strictly_equal(a: Any, b: Any) -> bool:
+    """Equality that keeps JSON types apart: True is not 1, 2 is not 2.0.
+
+    Python's == says otherwise, which would hide a step whose body changed a
+    value's type from the comparator altogether.
+    """
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_strictly_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_strictly_equal(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
 class HttpObserverError(Exception):
     """Raised when workflow results can't be structured or diffed."""
 
@@ -126,7 +139,7 @@ class HttpObserver:
             target_obs = target_by_key[key]
 
             status_changed = base_obs.status_code != target_obs.status_code
-            body_changed = base_obs.body != target_obs.body
+            body_changed = not _strictly_equal(base_obs.body, target_obs.body)
             all_header_names = set(base_obs.headers) | set(target_obs.headers)
             changed_headers = sorted(
                 name for name in all_header_names if base_obs.headers.get(name) != target_obs.headers.get(name)

@@ -88,13 +88,6 @@ SHAPES_BY_SURFACE: dict[str, set[str]] = {
     "outbound": {"call_only_in_base", "call_only_in_target", "call_body_differs"},
 }
 
-# A call whose body changed is not one finding: the proxy matches calls by
-# method, path and body, so the base call and the target call each end up
-# unmatched. "call_body_differs" is satisfied by either half of that pair.
-SHAPE_ALIASES: dict[str, set[str]] = {
-    "call_body_differs": {"call_only_in_base", "call_only_in_target"},
-}
-
 
 class BenchError(Exception):
     """Raised when the benchmark cannot be run: bad spec, no Docker, no demo repo."""
@@ -120,8 +113,7 @@ class ExpectedFinding:
             return False
         if self.database_type is not None and finding.database_type != self.database_type:
             return False
-        wanted = {self.type} | SHAPE_ALIASES.get(self.type, set())
-        return bool(wanted & finding_shapes(finding))
+        return self.type in finding_shapes(finding)
 
 
 @dataclass(frozen=True)
@@ -280,7 +272,7 @@ def finding_shapes(finding: Finding) -> set[str]:
     the rest) is the summary it composed. So the summary is what is read here,
     in the form comparator._compare_http writes it:
 
-        "<METHOD> <path>: status 404 -> 200; body changed; headers changed: x"
+        "<METHOD> <path>: status 404 -> 200; body changed: total; headers changed: x"
 
     A finding whose summary yields nothing recognizable is given the shape
     "unrecognized", which matches no expected entry and so shows up as a false
@@ -294,7 +286,11 @@ def finding_shapes(finding: Finding) -> set[str]:
         }[finding.severity]
 
     if finding.category == "outbound":
-        return {"removed": {"call_only_in_base"}, "added": {"call_only_in_target"}}[finding.severity]
+        return {
+            "removed": {"call_only_in_base"},
+            "added": {"call_only_in_target"},
+            "changed": {"call_body_differs"},
+        }[finding.severity]
 
     if finding.category != "http":
         return {"unrecognized"}
@@ -304,7 +300,7 @@ def finding_shapes(finding: Finding) -> set[str]:
     for part in (piece.strip() for piece in detail.split(";")):
         if part.startswith("status "):
             shapes.add("status_change")
-        elif part == "body changed":
+        elif part.startswith("body changed"):
             shapes.add("body_change")
         elif part.startswith("headers changed"):
             shapes.add("header_change")

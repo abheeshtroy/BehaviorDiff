@@ -14,7 +14,7 @@ from ai.classifier import ClassificationResult
 from ai.intent import ChangeIntent
 from ai.manifest_gen import ManifestGenerationError, generate_manifest, scan_repo
 from ai.workflow_gen import WorkflowProposal
-from engine.comparator import NoiseSummary
+from engine.comparator import NOTICE_MESSAGES, NoiseSummary
 from engine.manifest import load_manifest, ManifestError
 from engine.pipeline import RunEvent, run_pipeline
 from engine.report import write_report
@@ -422,6 +422,9 @@ def _print_human(
     labels = {}
     if classification is not None:
         labels = {c.finding_index: c for c in classification.classifications}
+
+    for notice in result.notices:
+        print(f"\n  Note: {NOTICE_MESSAGES.get(notice, notice)}")
 
     if not findings:
         print("\n  No behavioral differences found.\n")

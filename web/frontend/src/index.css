@@ -925,6 +925,9 @@ a { color: inherit; text-decoration: none; }
 
 /* The comparator's own words, kept under the readable headline. */
 .finding-raw { font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+.finding-changed { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); }
+.run-notice { border-color: var(--amber-border); }
+.run-notice .info-label { color: var(--amber); }
 
 /* ---- Trigger a run: live event stream ---- */
 .stream-back { background: none; border: none; font-family: var(--sans); cursor: pointer; padding: 0; }

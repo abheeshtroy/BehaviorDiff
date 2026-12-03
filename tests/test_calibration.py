@@ -1,7 +1,7 @@
 """Unit tests for calibration: measuring nondeterminism across repeated runs.
 
-CalibrationSamples and differs_outside are pure over already-captured
-observations, so these build HttpObservations and DBDiffs by hand.
+CalibrationSamples is pure over already-captured observations, so these build
+HttpObservations and DBDiffs by hand.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from engine.calibration import CalibrationSamples, MeasuredInstability, differs_outside
+from engine.calibration import CalibrationSamples, MeasuredInstability
 from engine.manifest import NormalizeConfig
 from engine.observers.datastore import DBDiff, RecordChange, DatasetDiff
 from engine.observers.http import HttpObservation
@@ -140,6 +140,20 @@ def test_a_column_varying_across_runs_is_unstable_for_its_dataset() -> None:
     assert measured.database_columns("payments") == set()
 
 
+def test_a_varying_column_records_the_kinds_each_version_showed() -> None:
+    samples = CalibrationSamples()
+    for n, token in enumerate(("a", None, "c")):
+        samples.add_run([], [], _delta([{"id": 1, "token": token, "total": 5}]),
+                        _delta([{"id": 1, "token": f"t{n}", "total": 5}]))
+
+    measured = samples.measure(NormalizeConfig())
+
+    assert measured.database_kinds["orders"].base == {"token": {"string", "null"}}
+    assert measured.database_kinds["orders"].target == {"token": {"string"}}
+    noise = measured.database_noise("orders")
+    assert noise == {"token"} and noise.versions == [{"token": {"string", "null"}}, {"token": {"string"}}]
+
+
 def test_a_modified_record_is_measured_by_its_after_values() -> None:
     samples = CalibrationSamples()
     for seen in (1, 2):
@@ -156,29 +170,46 @@ def test_a_delta_for_only_one_version_is_rejected() -> None:
         CalibrationSamples().add_run([], [], _delta(), None)
 
 
-# -- differs_outside -------------------------------------------------------------
+# -- identity-aware measurement -------------------------------------------------
 
 
-def test_differs_outside_ignores_only_the_unstable_paths() -> None:
-    base = {"total": 10, "nonce": 1}
+def test_list_order_varying_across_runs_is_measured_as_unordered_not_as_noise() -> None:
+    first = [{"sku": "a", "qty": 1}, {"sku": "b", "qty": 2}]
+    measured = _measure([
+        ([_obs(first)], [_obs(first)]),
+        ([_obs(list(reversed(first)))], [_obs(first)]),
+    ])
 
-    assert not differs_outside(base, {"total": 10, "nonce": 2}, {"body.nonce"}, prefix="body")
-    assert differs_outside(base, {"total": 11, "nonce": 2}, {"body.nonce"}, prefix="body")
-
-
-def test_differs_outside_handles_list_elements() -> None:
-    assert not differs_outside({"items": [1, 2]}, {"items": [1, 3]}, {"items[1]"})
-    assert differs_outside({"items": [1, 2]}, {"items": [0, 3]}, {"items[1]"})
-
-
-def test_differs_outside_treats_an_empty_container_above_unstable_leaves_as_unstable() -> None:
-    assert not differs_outside({"tags": []}, {"tags": ["x"]}, {"tags[0]"})
+    assert measured.http_paths("wf", 0) == set()
+    assert measured.http_unordered_paths("wf", 0) == {""}
 
 
-def test_differs_outside_still_tells_empty_containers_apart_elsewhere() -> None:
-    assert differs_outside({"a": {}, "n": 1}, {"a": [], "n": 2}, {"n"})
+def test_unstable_body_paths_are_stored_in_star_form() -> None:
+    measured = _measure([
+        ([_obs({"items": [{"price": 1}, {"price": 2}]})], [_obs({})]),
+        ([_obs({"items": [{"price": 3}, {"price": 4}]})], [_obs({})]),
+    ])
+
+    assert measured.http_paths("wf", 0) == {"body.items[*].price"}
 
 
-def test_differs_outside_a_key_missing_on_one_side_is_a_difference_unless_unstable() -> None:
-    assert differs_outside({"a": 1}, {}, set())
-    assert not differs_outside({"a": 1}, {}, {"a"})
+def test_freshly_generated_ids_are_not_noise() -> None:
+    gen = lambda n: f"aaaaaaaa-0000-4000-8000-{n:012d}"
+    measured = _measure([([_obs({"order_id": gen(n)}, headers={"x-request-id": gen(10 + n)})], [_obs({})])
+                         for n in range(3)])
+
+    assert measured.http == {}
+
+
+def test_outbound_calls_are_measured_per_service_and_endpoint() -> None:
+    from engine.observers.proxy import OutboundCall
+
+    samples = CalibrationSamples()
+    for nonce in ("x1", "x2", "x3"):
+        base = {"payments": [OutboundCall(method="POST", path="/v1/charges", body={"amount": 10, "nonce": nonce})]}
+        target = {"payments": [OutboundCall(method="POST", path="/v1/charges", body={"amount": 10, "nonce": "y"})]}
+        samples.add_run([], [], base_calls=base, target_calls=target)
+
+    measured = samples.measure(NormalizeConfig())
+
+    assert measured.outbound == {"payments POST /v1/charges": {"body.nonce"}}

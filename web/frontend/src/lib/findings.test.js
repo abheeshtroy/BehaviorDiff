@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeIntent, findingKey, humanizeFinding, runHeadline } from "./findings";
+import { changeIntent, changedPathsLine, findingKey, humanizeFinding, runHeadline } from "./findings";
 
 const MANIFEST = "demo/manifests/scenario1-checkout-validation.yaml";
 
@@ -29,6 +29,29 @@ describe("findingKey", () => {
       summary: "outbound call POST /charge made only by target",
     };
     expect(findingKey(finding)).toBe("outbound:added:POST /charge");
+  });
+
+  it("keys an outbound call both versions made differently by method and path", () => {
+    const finding = {
+      category: "outbound",
+      severity: "changed",
+      summary: "outbound call POST /v1/authorize changed: body.amount",
+    };
+    expect(findingKey(finding)).toBe("outbound:changed:POST /v1/authorize");
+  });
+
+  it("keys a database change by its dataset when the summary names its changed paths", () => {
+    const finding = {
+      category: "database",
+      severity: "changed",
+      summary: "record modified in orders (key={'id': 4}): product_id, total",
+    };
+    expect(findingKey(finding)).toBe("database:changed:orders");
+  });
+
+  it("keys an http body change by method and path when the summary names its changed paths", () => {
+    const finding = { category: "http", severity: "changed", summary: "GET /api/orders: body changed: list order (orders)" };
+    expect(findingKey(finding)).toBe("http:changed:GET /api/orders");
   });
 
   it("degrades to category and severity when there is no subject to parse", () => {
@@ -144,5 +167,18 @@ describe("runHeadline", () => {
   it("falls back to the run id and app name otherwise", () => {
     const run = { manifest_path: "demo/manifests/other.yaml", id: "run_9", app_name: "other-api" };
     expect(runHeadline(run)).toEqual({ badge: "run_9", title: "other-api" });
+  });
+});
+
+describe("changedPathsLine", () => {
+  it("lists the paths a finding changed", () => {
+    expect(changedPathsLine({ changed_paths: ["total", "status"] })).toBe("Changed: total, status");
+  });
+
+  it("has no line when the finding names no paths", () => {
+    expect(changedPathsLine({ changed_paths: [] })).toBeNull();
+    expect(changedPathsLine({ changed_paths: null })).toBeNull();
+    expect(changedPathsLine({ summary: "record inserted into orders" })).toBeNull();
+    expect(changedPathsLine(null)).toBeNull();
   });
 });

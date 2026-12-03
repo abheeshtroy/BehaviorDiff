@@ -21,6 +21,12 @@
 #   surface: outbound  type: call_only_in_base | call_only_in_target
 #                          | call_body_differs
 #
+# Outbound calls are paired per service and endpoint, never by position or by
+# the ids each version generates: a call both versions made, but with a
+# different path, query or body, is one `call_body_differs` finding naming the
+# fields that changed; a call only one version made is `call_only_in_base` or
+# `call_only_in_target`.
+#
 # One expected entry is matched by at most one finding and vice versa, so the
 # number of entries is the number of findings expected. A finding often carries
 # more than one shape (a status change usually changes the body too); it is
@@ -130,11 +136,8 @@ cases:
   - manifest: demo/manifests/bench14-wrong-payment-amount.yaml
     label: "Outbound: the authorization is sent for an amount of 0"
     expected:
-      # Calls are matched by method, path and body, so a body that changed is
-      # an unmatched call on each side rather than one paired difference: the
-      # amount base sent, and the 0 target sent in its place.
-      - surface: outbound
-        type: call_body_differs
+      # Both versions authorize the payment; target sends an amount of 0. The
+      # two calls pair up, so this is one changed call naming body.amount.
       - surface: outbound
         type: call_body_differs
 

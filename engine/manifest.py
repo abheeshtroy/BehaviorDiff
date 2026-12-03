@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal
 
+import structlog
 import yaml
 from pydantic import (
     BaseModel,
@@ -23,6 +24,8 @@ from pydantic import (
 )
 
 _HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+log = structlog.get_logger(__name__)
 
 
 class ManifestError(Exception):
@@ -195,14 +198,36 @@ class Workflow(StrictModel):
 
 class NormalizeConfig(StrictModel):
     ignore_fields: list[str] = Field(default_factory=list)
+    # Paths of identifier fields: values each version may generate for itself,
+    # compared through a one-to-one mapping rather than literally. Values that
+    # look like UUIDs are identifiers wherever they sit; list a field here when
+    # its ids don't look like UUIDs ("ord_8f3k2").
     uuid_fields: list[str] = Field(default_factory=list)
     numeric_tolerance: StrictFloat = Field(default=0.0, ge=0.0)
+    # Response lists whose order carries no meaning, as body-relative paths in
+    # star form ("orders", "data.items[*].tags"). Their elements are matched as
+    # a bag. Calibration finds such lists on its own when their order varies
+    # across identical runs; declare the ones it can't see vary.
+    unordered_lists: list[str] = Field(default_factory=list)
+    # Deprecated: records are matched by identity, never by position, so their
+    # order never matters. Still accepted so existing manifests load; ignored.
     ignore_record_order: list[str] = Field(default_factory=list)
     # How many times the workflows run against each version, counting the
     # comparison run itself. Fields that vary across those identical runs are
     # nondeterministic and are suppressed alongside ignore_fields. 1 turns
     # calibration off: one run per version, rules only.
     calibration_runs: StrictInt = Field(default=3, ge=1)
+
+    @field_validator("ignore_record_order")
+    @classmethod
+    def ignore_record_order_is_deprecated(cls, value: list[str]) -> list[str]:
+        if value:
+            log.warning(
+                "normalize.ignore_record_order is deprecated and has no effect: records are matched "
+                "by identity, so their order never matters; remove it from the manifest",
+                datasets=value,
+            )
+        return value
 
 
 class Manifest(StrictModel):

@@ -1,0 +1,503 @@
+"""One graph-aware matcher for every surface.
+
+An *item* is anything that must be paired between base and target without
+trusting order or generated ids: a database delta record, an outbound call, an
+element of an unordered response list. Each surface has a small adapter that
+lives with the surface (engine/observers/datastore.py, engine/observers/proxy.py,
+engine/bodies.py) and describes its items:
+
+    group      items pair only within their group (dataset + kind, endpoint)
+    parts      named values, each compared with paths relative to that part,
+               so manifest rules written for a row or a body still apply
+    compared   which parts' differences are reported
+    keyvals    a fixed key, where the surface has one (primary keys)
+    key_paths  the edges that are the item's own key (everything else is a
+               reference to some other item)
+
+Matching (one algorithm for all surfaces):
+  1. Fixed keys anchor items that are certainly the same item.
+  2. Colour refinement (1-dimensional Weisfeiler-Leman): every item gets a
+     fingerprint of its whole neighbourhood, computed for both sides together.
+  3. Exact phase: the item graph splits into connected components. Components
+     pair only when an explicit one-to-one mapping is built AND verified item by
+     item. Paired components produce nothing.
+  4. Localising phase, only for components that genuinely differ: fingerprints
+     from finest to coarsest (items described by their own content first,
+     items that point at them after), then keys references already identified,
+     then one leftover on each side of a group.
+
+Every phase is load-bearing: tests/identity/test_matching_hard.py removes each
+in turn and shows a specific case going wrong.
+
+Guarantees:
+  - Nothing reported  =>  a verified one-to-one id mapping makes every item
+    identical (no misses, by construction).
+  - Identical behaviour => nothing reported, whenever matching completes; the
+    bounded search can give up only on huge symmetric non-tree structures, and
+    then says so (`exhausted`), so the run can tell the user.
+
+See docs/design/identity-matching.md.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable
+
+import structlog
+
+from engine.identity import _ABSENT, Identity, Overlay, diff_paths, relabel
+from engine.manifest import NormalizeConfig
+
+log = structlog.get_logger(__name__)
+SEARCH_BUDGET = 50_000          # candidate checks per component pair before giving up
+SEARCH_MAX_COMPONENT = 400      # items; larger components rely on the greedy pass only
+
+
+@dataclass
+class Item:
+    group: str
+    parts: list[tuple[str, Any]]
+    compared: list[str]
+    keyvals: list[tuple[str, Any]] = field(default_factory=list)
+    key_paths: frozenset[str] = frozenset()
+    payload: Any = None
+
+
+@dataclass
+class Match:
+    pairs: list[tuple[Item, Item]]
+    left_b: list[Item]           # Items only base produced
+    left_t: list[Item]           # Items only target produced
+    structurally_different: bool
+    exhausted: bool              # the search gave up somewhere: results may include false differences
+
+
+class Rec:
+    __slots__ = ("side", "n", "item", "label", "edges", "gen_key", "refs")
+
+
+def star(path: str) -> str:
+    """A path with every list index replaced by [*]: "items[3].price" -> "items[*].price"."""
+    return re.sub(r"\[\d+\]", "[*]", path)
+
+
+# ------------------------------------------------------------------ comparison of parts
+
+def parts_diff(a: list[tuple[str, Any]], b: list[tuple[str, Any]], i: Identity, ov: Overlay | None) -> list[str]:
+    out: list[str] = []
+    for (name, va), (_, vb) in zip(a, b):
+        out += [f"{name}:{p}" if p else name for p in diff_paths(va, vb, i, ov)]
+    return out
+
+
+def changed_paths(b: Item, t: Item, i: Identity) -> list[str]:
+    """What differs in the reported parts, under the bindings committed so far."""
+    out: list[str] = []
+    parts_b, parts_t = dict(b.parts), dict(t.parts)
+    single = len(b.compared) == 1
+    for name in b.compared:
+        for p in diff_paths(parts_b[name], parts_t[name], i, Overlay(i)):
+            out.append(p if single else relabel(p, name if not p else f"{name}{p}" if p.startswith("[") else f"{name}.{p}"))
+    return out
+
+
+def _labelize(value: Any, i: Identity, path: str, edges: list[tuple[str, str]]) -> Any:
+    if isinstance(value, dict):
+        items = []
+        for key in sorted(value, key=str):
+            child = f"{path}.{key}" if path else str(key)
+            if not i.ignored(child):
+                items.append((str(key), _labelize(value[key], i, child, edges)))
+        return ("d", tuple(items))
+    if isinstance(value, list):
+        return ("l", tuple(_labelize(c, i, f"{path}[{n}]", edges) for n, c in enumerate(value)))
+    if i.is_generated(path, value):
+        edges.append((path, value))
+        return ("g",)
+    leaf = i.leaf(value)
+    return ("v", type(leaf).__name__, repr(leaf))
+
+
+def _fixed_key(r: Rec, i: Identity) -> tuple:
+    return (r.item.group, tuple((f, type(v).__name__, repr(i.leaf(v))) for f, v in r.item.keyvals))
+
+
+def _build(items: list[Item], side: str, i: Identity) -> tuple[list[Rec], dict[str, list[tuple[str, int]]]]:
+    recs: list[Rec] = []
+    ids: dict[str, list[tuple[str, int]]] = {}
+    for item in items:
+        r = Rec()
+        r.side, r.n, r.item = side, len(recs), item
+        labels, edges = [], []
+        for name, value in item.parts:
+            part_edges: list[tuple[str, str]] = []
+            labels.append((name, _labelize(value, i, "", part_edges)))
+            edges += [(f"{name}:{p}", g) for p, g in part_edges]
+        r.label, r.edges = (item.group, tuple(labels)), edges
+        r.gen_key = not item.keyvals or any(v is _ABSENT or i.is_generated(f, v) for f, v in item.keyvals)
+        r.refs = sum(1 for ep, _ in edges if ep not in item.key_paths)
+        recs.append(r)
+        for ep, g in edges:
+            ids.setdefault(g, []).append((ep, r.n))
+    # A fixed key that repeats on one side identifies nothing: match those by content instead.
+    seen = Counter(_fixed_key(r, i) for r in recs if not r.gen_key)
+    for r in recs:
+        if not r.gen_key and seen[_fixed_key(r, i)] > 1:
+            r.gen_key = True
+    return recs, ids
+
+
+# ------------------------------------------------------------------ colour refinement
+
+def _refine(gb: tuple, gt: tuple, anchor: dict) -> tuple[dict, dict, list[dict]]:
+    intern: dict = {}
+    tag: Callable[[Any], int] = lambda sig: intern.setdefault(sig, len(intern))
+    rc: dict = {}
+    ic: dict = {}
+    for side, (recs, ids) in (("b", gb), ("t", gt)):
+        for r in recs:
+            rc[(side, r.n)] = tag(("R", r.label, anchor.get((side, r.n))))
+        for g in ids:
+            ic[(side, g)] = tag(("I",))
+    history = [dict(rc)]
+    count = len(set(rc.values())) + len(set(ic.values()))
+    while True:
+        nic, nrc = {}, {}
+        for side, (recs, ids) in (("b", gb), ("t", gt)):
+            for g, incoming in ids.items():
+                nic[(side, g)] = tag(("I", ic[(side, g)], tuple(sorted((ep, rc[(side, n)]) for ep, n in incoming))))
+        for side, (recs, ids) in (("b", gb), ("t", gt)):
+            for r in recs:
+                nrc[(side, r.n)] = tag(("R", rc[(side, r.n)], tuple(sorted((ep, nic[(side, g)]) for ep, g in r.edges))))
+        new_count = len(set(nrc.values())) + len(set(nic.values()))
+        rc, ic = nrc, nic
+        history.append(dict(rc))
+        if new_count == count:
+            return rc, ic, history
+        count = new_count
+
+
+def _components(recs: list[Rec], ids: dict[str, list[tuple[str, int]]]) -> list[list[int]]:
+    parent = list(range(len(recs)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for incoming in ids.values():
+        first = find(incoming[0][1])
+        for _, n in incoming[1:]:
+            parent[find(n)] = first
+    groups: dict[int, list[int]] = {}
+    for r in recs:
+        groups.setdefault(find(r.n), []).append(r.n)
+    return sorted(groups.values())
+
+
+# ------------------------------------------------------------------ exact phase
+
+def _map_component(
+    cb: list[int], ct: list[int], rb: list[Rec], rt: list[Rec], rc: dict, i: Identity, flags: dict[str, bool]
+) -> tuple[list[tuple[int, int]], Overlay] | None:
+    """A verified one-to-one mapping between two components, or None."""
+    cls_b: dict[int, list[int]] = {}
+    cls_t: dict[int, list[int]] = {}
+    for n in cb:
+        cls_b.setdefault(rc[("b", n)], []).append(n)
+    for n in ct:
+        cls_t.setdefault(rc[("t", n)], []).append(n)
+    if {c: len(v) for c, v in cls_b.items()} != {c: len(v) for c, v in cls_t.items()}:
+        return None
+    order = sorted(cls_b, key=lambda c: (len(cls_b[c]), c))
+
+    # Greedy, smallest classes first: enough for forests and almost all real data.
+    ov, pairs, ok = Overlay(i), [], True
+    for c in order:
+        free = list(cls_t[c])
+        for bn in cls_b[c]:
+            for k, tn in enumerate(free):
+                trial = ov.copy()
+                if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial):
+                    ov = trial
+                    pairs.append((bn, tn))
+                    free.pop(k)
+                    break
+            else:
+                ok = False
+                break
+        if not ok:
+            break
+    if ok:
+        return pairs, ov
+    if len(cb) > SEARCH_MAX_COMPONENT:
+        flags["exhausted"] = True
+        log.warning("component too large for exhaustive matching", items=len(cb))
+        return None
+
+    # Rare (symmetric, non-tree structures): bounded backtracking over the same classes.
+    budget = [SEARCH_BUDGET]
+    slots = [(c, bn) for c in order for bn in cls_b[c]]
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 4 * len(slots) + 1000))
+
+    def solve(
+        k: int, used: frozenset[int], ov: Overlay, acc: list[tuple[int, int]]
+    ) -> tuple[list[tuple[int, int]], Overlay] | None:
+        if k == len(slots):
+            return acc, ov
+        c, bn = slots[k]
+        for tn in cls_t[c]:
+            if tn in used:
+                continue
+            budget[0] -= 1
+            if budget[0] < 0:
+                return None
+            trial = ov.copy()
+            if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial):
+                found = solve(k + 1, used | {tn}, trial, acc + [(bn, tn)])
+                if found:
+                    return found
+        return None
+
+    found = solve(0, frozenset(), Overlay(i), [])
+    if found is None and budget[0] < 0:
+        flags["exhausted"] = True
+        log.warning("matching search budget exhausted", items=len(cb))
+    return found
+
+
+# ------------------------------------------------------------------ the matcher
+
+def match_items(items_b: list[Item], items_t: list[Item], i: Identity) -> Match:
+    rb, ib = _build(items_b, "b", i)
+    rt, it = _build(items_t, "t", i)
+    flags = {"exhausted": False}
+
+    # 1. Fixed keys anchor items that are certainly the same item.
+    anchor: dict = {}
+    pairs: list[tuple[int, int]] = []
+    by_key = {_fixed_key(r, i): r.n for r in rt if not r.gen_key}
+    for r in rb:
+        if not r.gen_key and _fixed_key(r, i) in by_key:
+            tn = by_key.pop(_fixed_key(r, i))
+            anchor[("b", r.n)] = anchor[("t", tn)] = len(pairs)
+            pairs.append((r.n, tn))
+    anchored = set(pairs)
+
+    # 2. Fingerprints of each item's whole neighbourhood, both sides together.
+    rc, ic, history = _refine((rb, ib), (rt, it), anchor)
+
+    def side_counts(colours: dict, side: str) -> Counter:
+        return Counter(v for k, v in colours.items() if k[0] == side)
+
+    different = side_counts(rc, "b") != side_counts(rc, "t") or side_counts(ic, "b") != side_counts(ic, "t")
+
+    # 3. Exact phase: pair components with a verified mapping.
+    def sig(side: str, comp: list[int]) -> tuple[int, ...]:
+        return tuple(sorted(rc[(side, n)] for n in comp))
+
+    groups: dict = {}
+    for comp in _components(rb, ib):
+        groups.setdefault(sig("b", comp), ([], []))[0].append(comp)
+    for comp in _components(rt, it):
+        groups.setdefault(sig("t", comp), ([], []))[1].append(comp)
+    exact: list[tuple[int, int]] = []
+    left_b: set[int] = set()
+    left_t: set[int] = set()
+    for key in sorted(groups):
+        comps_b, comps_t = groups[key]
+        comps_t = list(comps_t)
+        for cb in comps_b:
+            for k, ct in enumerate(comps_t):
+                found = _map_component(cb, ct, rb, rt, rc, i, flags)
+                if found:
+                    found[1].commit()
+                    exact += found[0]
+                    comps_t.pop(k)
+                    break
+            else:
+                left_b.update(cb)
+        for ct in comps_t:
+            left_t.update(ct)
+
+    # 4. Localise genuine differences.
+    located = _localise(left_b, left_t, rb, rt, history, anchored, i)
+
+    paired = {bn: tn for bn, tn in exact} | {bn: tn for bn, tn in located}
+    return Match(
+        pairs=[(rb[bn].item, rt[tn].item) for bn, tn in sorted(paired.items())],
+        left_b=[rb[n].item for n in sorted(left_b)],
+        left_t=[rt[n].item for n in sorted(left_t)],
+        structurally_different=different,
+        exhausted=flags["exhausted"],
+    )
+
+
+def _localise(
+    left_b: set[int],
+    left_t: set[int],
+    rb: list[Rec],
+    rt: list[Rec],
+    history: list[dict],
+    anchored: set[tuple[int, int]],
+    i: Identity,
+) -> list[tuple[int, int]]:
+    pairs: list[tuple[int, int]] = []
+
+    def take(bn: int, tn: int) -> None:
+        ov = Overlay(i)
+        parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, ov)
+        ov.commit()  # bind what is consistent; inconsistencies stay visible as changed paths
+        pairs.append((bn, tn))
+        left_b.discard(bn)
+        left_t.discard(tn)
+
+    # Items anchored by a fixed key are the same item even when their content differs.
+    for bn, tn in sorted(anchored):
+        if bn in left_b and tn in left_t:
+            take(bn, tn)
+
+    progress = True
+    while progress:
+        progress = False
+        # Fingerprints, finest neighbourhood first. Equal fingerprint implies equal own content.
+        for colours in reversed(history):
+            buckets: dict = {}
+            for bn in sorted(left_b):
+                buckets.setdefault(colours[("b", bn)], ([], []))[0].append(bn)
+            for tn in sorted(left_t):
+                buckets.setdefault(colours[("t", tn)], ([], []))[1].append(tn)
+
+            # Items described by their own content before the items that point at them,
+            # so a changed reference reads as a changed reference, not as changed parents.
+            def by_refs(colour: int) -> tuple[int, int]:
+                bs, ts = buckets[colour]
+                first = rb[bs[0]] if bs else rt[ts[0]]
+                return (first.refs, colour)
+
+            for colour in sorted(buckets, key=by_refs):
+                bs, ts = buckets[colour]
+                for bn in bs:
+                    for tn in ts:
+                        if tn not in left_t:
+                            continue
+                        trial = Overlay(i)
+                        if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial):
+                            trial.commit()
+                            pairs.append((bn, tn))
+                            left_b.discard(bn)
+                            left_t.discard(tn)
+                            progress = True
+                            break
+        # Keys that references have already identified: base key X is bound to target key Y.
+        by_key: dict = {}
+        for tn in sorted(left_t):
+            r = rt[tn]
+            if r.item.keyvals and r.gen_key and all(v is not _ABSENT for _, v in r.item.keyvals):
+                by_key[(r.item.group, tuple(repr(v) for _, v in r.item.keyvals))] = tn
+        for bn in sorted(left_b):
+            r = rb[bn]
+            if not r.item.keyvals or not r.gen_key or any(v is _ABSENT for _, v in r.item.keyvals):
+                continue
+            mapped = tuple(repr(i.b2t.get(v, v)) for _, v in r.item.keyvals)
+            tn = by_key.get((r.item.group, mapped))
+            if tn is not None and tn in left_t:
+                take(bn, tn)
+                progress = True
+        # Exactly one unexplained generated-key item on each side of a group: the same item, changed.
+        per_group: dict = {}
+        for bn in left_b:
+            if rb[bn].gen_key:
+                per_group.setdefault(rb[bn].item.group, ([], []))[0].append(bn)
+        for tn in left_t:
+            if rt[tn].gen_key:
+                per_group.setdefault(rt[tn].item.group, ([], []))[1].append(tn)
+        for group in sorted(per_group):
+            bs, ts = per_group[group]
+            if len(bs) == 1 and len(ts) == 1:
+                take(bs[0], ts[0])
+                progress = True
+    return pairs
+
+
+# ------------------------------------------------------------------ fixed identifiers
+
+def identifier_values(value: Any, i: Identity, path: str = "", out: set[str] | None = None) -> set[str]:
+    out = set() if out is None else out
+    if isinstance(value, dict):
+        for k, v in value.items():
+            identifier_values(v, i, f"{path}.{k}" if path else str(k), out)
+    elif isinstance(value, list):
+        for n, v in enumerate(value):
+            identifier_values(v, i, f"{path}[{n}]", out)
+    elif i.is_identifier(path, value):
+        out.add(value)
+    return out
+
+
+def collect_fixed(
+    config: NormalizeConfig,
+    *,
+    seed_base: Any = None,
+    seed_target: Any = None,
+    runs_base: Iterable[Any] = (),
+    runs_target: Iterable[Any] = (),
+) -> set[str]:
+    """Identifier values known to be the same in both environments.
+
+    - in both versions' seeded state (identical by construction), or
+    - present in every observed run of one version: a freshly generated id is
+      new each run, so a value that repeats in every run is not generated, or
+    - present on both sides of the same run: independently generated ids never
+      collide, so a value both sides hold came from a shared source.
+
+    Each seed and run is one value, its identifiers found at paths relative to
+    it. A caller whose run is several documents, each with its own relative
+    paths (response bodies, records, call bodies), gives fixed_from_identifiers
+    the identifier set of each instead.
+    """
+    i = Identity(config)
+    return fixed_from_identifiers(
+        seed_base=identifier_values(seed_base, i) if seed_base is not None else None,
+        seed_target=identifier_values(seed_target, i) if seed_target is not None else None,
+        runs_base=[identifier_values(r, i) for r in runs_base],
+        runs_target=[identifier_values(r, i) for r in runs_target],
+    )
+
+
+def fixed_from_identifiers(
+    *,
+    seed_base: set[str] | None = None,
+    seed_target: set[str] | None = None,
+    runs_base: Iterable[set[str]] = (),
+    runs_target: Iterable[set[str]] = (),
+) -> set[str]:
+    """collect_fixed's rules, over identifier sets already extracted per seed and per run."""
+    fixed: set[str] = set()
+    if seed_base is not None and seed_target is not None:
+        fixed |= seed_base & seed_target
+    runs_base, runs_target = list(runs_base), list(runs_target)
+    for runs in (runs_base, runs_target):
+        if len(runs) >= 2:
+            fixed |= set.intersection(*runs)
+    if runs_base and runs_target:
+        fixed |= runs_base[-1] & runs_target[-1]
+    return fixed
+
+
+def document_identifiers(documents: Iterable[Any], config: NormalizeConfig) -> set[str]:
+    """Every identifier in a group of documents, each read with paths relative to itself.
+
+    Paths matter because uuid_fields patterns are written relative to a body or
+    a record ("cart_id", "*.order_id"), the same paths the comparison uses.
+    """
+    i = Identity(config)
+    out: set[str] = set()
+    for document in documents:
+        identifier_values(document, i, "", out)
+    return out

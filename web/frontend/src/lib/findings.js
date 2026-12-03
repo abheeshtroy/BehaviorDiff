@@ -50,7 +50,7 @@ export function findingKey(finding) {
   const dataset = summary.match(/record (?:inserted into|deleted from|modified in) ([^\s(]+)/);
   if (dataset) return `${base}:${dataset[1]}`;
 
-  const outbound = summary.match(/outbound call ([A-Z]+ \S+) made only by/);
+  const outbound = summary.match(/outbound call ([A-Z]+ \S+) (?:made only by|changed)/);
   if (outbound) return `${base}:${outbound[1]}`;
 
   const http = summary.match(/^([A-Z]+ \S+):/);
@@ -93,4 +93,17 @@ export function runHeadline(run) {
   const scenario = scenarioForManifest(run?.manifest_path);
   if (scenario) return { badge: scenario.pr, title: scenario.title };
   return { badge: run?.id, title: run?.app_name };
+}
+
+/**
+ * The fields a finding changed, as a line for its card: "Changed: total, status".
+ *
+ * The engine names them on findings about one record, response or call
+ * (Finding.changed_paths). Runs stored before it did, and findings about a
+ * whole item added or removed, have none: then there is no line.
+ */
+export function changedPathsLine(finding) {
+  const paths = finding?.changed_paths;
+  if (!Array.isArray(paths) || paths.length === 0) return null;
+  return `Changed: ${paths.join(", ")}`;
 }

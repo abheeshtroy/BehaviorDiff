@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.manifest import MockResponse, OutboundService
+from engine.identity import Noise
+from engine.manifest import NormalizeConfig, MockResponse, OutboundService
 from engine.observers.proxy import (
     OutboundCall,
     ProxyObserver,
@@ -87,7 +88,7 @@ def test_mock_response_for_raises_when_not_configured() -> None:
 def test_diff_call_made_by_both_versions() -> None:
     call = OutboundCall(method="POST", path="/v1/authorize", headers={}, body={"amount": 10})
 
-    diff = ProxyObserver.diff([call], [call.model_copy()])
+    diff = ProxyObserver.diff([call], [call.model_copy()], NormalizeConfig(), service="payments")
 
     assert diff.in_both == [call]
     assert diff.only_in_base == []
@@ -97,7 +98,7 @@ def test_diff_call_made_by_both_versions() -> None:
 def test_diff_call_only_in_base() -> None:
     base_call = OutboundCall(method="POST", path="/v1/authorize", headers={}, body={"amount": 10})
 
-    diff = ProxyObserver.diff([base_call], [])
+    diff = ProxyObserver.diff([base_call], [], NormalizeConfig(), service="payments")
 
     assert diff.only_in_base == [base_call]
     assert diff.in_both == []
@@ -107,7 +108,7 @@ def test_diff_call_only_in_base() -> None:
 def test_diff_call_only_in_target() -> None:
     target_call = OutboundCall(method="POST", path="/v1/refund", headers={}, body={"amount": 5})
 
-    diff = ProxyObserver.diff([], [target_call])
+    diff = ProxyObserver.diff([], [target_call], NormalizeConfig(), service="payments")
 
     assert diff.only_in_target == [target_call]
     assert diff.in_both == []
@@ -120,22 +121,57 @@ def test_diff_matches_ignore_headers_but_require_method_path_body_equal() -> Non
         method="POST", path="/v1/authorize", headers={"x-request-id": "b"}, body={"amount": 10}
     )
 
-    diff = ProxyObserver.diff([base_call], [target_call])
+    diff = ProxyObserver.diff([base_call], [target_call], NormalizeConfig(), service="payments")
 
     assert diff.in_both == [base_call]
     assert diff.only_in_base == []
     assert diff.only_in_target == []
 
 
-def test_diff_treats_different_bodies_as_distinct_calls() -> None:
+def test_diff_pairs_the_same_call_made_with_a_different_body_as_one_change() -> None:
     base_call = OutboundCall(method="POST", path="/v1/authorize", headers={}, body={"amount": 10})
     target_call = OutboundCall(method="POST", path="/v1/authorize", headers={}, body={"amount": 20})
 
-    diff = ProxyObserver.diff([base_call], [target_call])
+    diff = ProxyObserver.diff([base_call], [target_call], NormalizeConfig(), service="payments")
+
+    [change] = diff.changed
+    assert (change.base, change.target) == (base_call, target_call)
+    assert change.endpoint == "POST /v1/authorize"
+    assert change.changed_paths == ["body.amount"]
+    assert diff.only_in_base == diff.only_in_target == diff.in_both == []
+
+
+def test_diff_never_pairs_calls_to_different_endpoints() -> None:
+    base_call = OutboundCall(method="POST", path="/v1/authorize", body={"amount": 10})
+    target_call = OutboundCall(method="POST", path="/v1/capture", body={"amount": 10})
+
+    diff = ProxyObserver.diff([base_call], [target_call], NormalizeConfig(), service="payments")
 
     assert diff.only_in_base == [base_call]
     assert diff.only_in_target == [target_call]
-    assert diff.in_both == []
+    assert diff.changed == []
+
+
+def test_diff_sets_aside_measured_noise_per_endpoint() -> None:
+    base_call = OutboundCall(method="POST", path="/v1/authorize", body={"amount": 10, "nonce": "a"})
+    target_call = OutboundCall(method="POST", path="/v1/authorize", body={"amount": 10, "nonce": "b"})
+    unstable = {"payments POST /v1/authorize": Noise({"body.nonce"}, [{"body.nonce": {"string"}}])}
+
+    diff = ProxyObserver.diff([base_call], [target_call], NormalizeConfig(), service="payments", unstable=unstable)
+
+    assert diff.in_both == [base_call]
+    assert diff.changed == []
+
+
+def test_diff_reports_measured_noise_that_changes_kind() -> None:
+    """Calibration saw the nonce vary as text; a nonce that disappears or turns numeric is reported."""
+    base_call = OutboundCall(method="POST", path="/v1/authorize", body={"amount": 10, "nonce": "a"})
+    unstable = {"payments POST /v1/authorize": Noise({"body.nonce"}, [{"body.nonce": {"string"}}])}
+
+    for body in ({"amount": 10}, {"amount": 10, "nonce": 7}):
+        target_call = OutboundCall(method="POST", path="/v1/authorize", body=body)
+        diff = ProxyObserver.diff([base_call], [target_call], NormalizeConfig(), service="payments", unstable=unstable)
+        assert [c.changed_paths for c in diff.changed] == [["body.nonce"]]
 
 
 def test_diff_matches_duplicate_calls_one_to_one() -> None:
@@ -143,7 +179,7 @@ def test_diff_matches_duplicate_calls_one_to_one() -> None:
     base_calls = [call.model_copy(), call.model_copy()]
     target_calls = [call.model_copy()]
 
-    diff = ProxyObserver.diff(base_calls, target_calls)
+    diff = ProxyObserver.diff(base_calls, target_calls, NormalizeConfig(), service="payments")
 
     assert len(diff.in_both) == 1
     assert len(diff.only_in_base) == 1
@@ -151,7 +187,7 @@ def test_diff_matches_duplicate_calls_one_to_one() -> None:
 
 
 def test_diff_empty_lists_produce_empty_diff() -> None:
-    diff = ProxyObserver.diff([], [])
+    diff = ProxyObserver.diff([], [], NormalizeConfig(), service="payments")
 
     assert diff.in_both == []
     assert diff.only_in_base == []

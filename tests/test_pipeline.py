@@ -927,3 +927,45 @@ def test_listed_datasets_are_used_as_given_without_discovery(patched: _Patched) 
     observer_class.return_value.discover_datasets.assert_not_called()
     assert observer_class.return_value.snapshot.call_args.args[0] == ["carts", "orders"]
     assert [e for e in events if e.stage == "observing_database"][0].data["discovered"] is False
+
+
+# -- fixed identifiers ------------------------------------------------------------
+
+
+def _run(base_body: Any, target_body: Any) -> "pipeline_module._RunObservation":
+    from engine.observers.http import HttpObservation
+
+    def obs(body: Any) -> HttpObservation:
+        return HttpObservation(workflow="w", step_index=0, method="GET", path="/x", status_code=200, body=body)
+
+    return pipeline_module._RunObservation([obs(base_body)], [obs(target_body)], None, None)
+
+
+def test_an_identifier_repeated_in_every_run_is_fixed_and_a_fresh_one_is_not() -> None:
+    manifest = _manifest()
+    runs = [_run({"product": "11111111-0000-4000-8000-000000000001", "order": f"aaaaaaaa-0000-4000-8000-00000000000{n}"},
+                 {"product": "22222222-0000-4000-8000-000000000002", "order": f"bbbbbbbb-0000-4000-8000-00000000000{n}"})
+            for n in range(3)]
+
+    fixed = pipeline_module._collect_fixed(manifest, None, None, runs)
+
+    assert fixed == {"11111111-0000-4000-8000-000000000001", "22222222-0000-4000-8000-000000000002"}
+
+
+def test_declared_identifier_fields_are_read_relative_to_each_body() -> None:
+    manifest = _manifest()
+    manifest.normalize.uuid_fields = ["product_id"]
+    runs = [_run({"product_id": "sku_1"}, {"product_id": "sku_2"}) for _ in range(2)]
+
+    assert pipeline_module._collect_fixed(manifest, None, None, runs) == {"sku_1", "sku_2"}
+
+
+def test_seeded_identifiers_are_fixed() -> None:
+    from engine.observers.datastore import Snapshot
+
+    seed = Snapshot(datasets={"products": [{"id": "33333333-0000-4000-8000-000000000003"}]},
+                    key_fields={"products": ["id"]})
+
+    fixed = pipeline_module._collect_fixed(_manifest(), seed, seed, [_run({}, {})])
+
+    assert fixed == {"33333333-0000-4000-8000-000000000003"}
