@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -63,13 +63,13 @@ from ai.workflow_gen import (
 )
 from engine.calibration import CalibrationSamples, MeasuredInstability
 from engine.comparator import compare
-from engine.manifest import Manifest
+from engine.manifest import Manifest, NormalizeConfig
 from engine.matching import document_identifiers, fixed_from_identifiers
 from engine.observers.http import HttpObservation, HttpObserver
 from engine.observers.datastore import DatastoreObserver, DBDiff, Snapshot
 from engine.observers.mysql import MySQLObserver
 from engine.observers.postgres import PostgresObserver
-from engine.observers.proxy import OutboundCallDiff, ProxyObserver
+from engine.observers.proxy import OutboundCall, OutboundCallDiff, ProxyObserver, call_items
 from engine.orchestrator import Orchestrator, OrchestratorError, RunHandles
 from engine.runner import RunnerError, WorkflowResult, run_workflows
 from web.store import save_run
@@ -245,7 +245,12 @@ def run_pipeline(
                 observation = _observe_once(manifest, handles, db)
                 observed_runs.append(observation)
                 samples.add_run(
-                    observation.base_http, observation.target_http, observation.base_delta, observation.target_delta
+                    observation.base_http,
+                    observation.target_http,
+                    observation.base_delta,
+                    observation.target_delta,
+                    observation.base_calls,
+                    observation.target_calls,
                 )
                 handles = orchestrator.reset()
 
@@ -324,7 +329,9 @@ def run_pipeline(
             target_db_after = _settled(db.observer_class(handles.target_database_dsn), db.target_datasets, manifest)
             base_delta = db.observer_class.diff(base_db_before, base_db_after)
             target_delta = db.observer_class.diff(target_db_before, target_db_after)
-        observed_runs.append(_RunObservation(base_obs, target_obs, base_delta, target_delta))
+        observed_runs.append(
+            _RunObservation(base_obs, target_obs, base_delta, target_delta, *_recorded_calls(handles))
+        )
 
         # The comparison run is fully observed. Everything below needs every run:
         # which identifiers are fixed (the same in both environments) is learned
@@ -333,7 +340,10 @@ def run_pipeline(
         fixed = _collect_fixed(manifest, base_db_before, target_db_before, observed_runs)
         instability: MeasuredInstability | None = None
         if samples is not None:
-            samples.add_run(base_obs, target_obs, base_delta, target_delta)
+            comparison_run = observed_runs[-1]
+            samples.add_run(
+                base_obs, target_obs, base_delta, target_delta, comparison_run.base_calls, comparison_run.target_calls
+            )
             instability = samples.measure(manifest.normalize, fixed=fixed)
 
         db_diff = None
@@ -344,7 +354,7 @@ def run_pipeline(
         # Observe outbound calls. One proxy pair per manifest outbound service,
         # paired positionally; compare() takes a single diff, so the per-service
         # diffs are concatenated into one.
-        outbound_diff = _outbound_diff(handles)
+        outbound_diff = _outbound_diff(handles, manifest.normalize, fixed, instability)
         if outbound_diff is not None:
             yield emit(
                 "observing_outbound",
@@ -353,6 +363,7 @@ def run_pipeline(
                     "services": [o.service.name for o in handles.base_proxy_observers],
                     "only_in_base": len(outbound_diff.only_in_base),
                     "only_in_target": len(outbound_diff.only_in_target),
+                    "changed": len(outbound_diff.changed),
                 },
             )
 
@@ -369,6 +380,7 @@ def run_pipeline(
                         for workflow, steps in instability.http.items()
                     },
                     "database": {dataset: sorted(cols) for dataset, cols in instability.database.items()},
+                    "outbound": {group: sorted(paths) for group, paths in instability.outbound.items()},
                 },
             )
 
@@ -500,22 +512,29 @@ class _RunObservation:
     target_http: list[HttpObservation]
     base_delta: DBDiff | None
     target_delta: DBDiff | None
+    # Outbound service name -> the calls its proxy recorded in this run.
+    base_calls: dict[str, list[OutboundCall]] = field(default_factory=dict)
+    target_calls: dict[str, list[OutboundCall]] = field(default_factory=dict)
 
     def documents(self, side: str) -> list[Any]:
         """Each document the run observed on one side, for finding identifiers.
 
         A document is read with paths relative to itself, the same paths the
-        comparison uses: a response body, and each record of the database delta
-        (a modified record's key, before and after values).
+        comparison uses: a response body, each record of the database delta (a
+        modified record's key, before and after values), and each outbound
+        call's path segments, query and body.
         """
         http = self.base_http if side == "base" else self.target_http
         delta = self.base_delta if side == "base" else self.target_delta
+        calls = self.base_calls if side == "base" else self.target_calls
         documents: list[Any] = [observation.body for observation in http]
         if delta is not None:
             for dataset_diff in delta.datasets.values():
                 documents += dataset_diff.inserted + dataset_diff.deleted
                 for change in dataset_diff.modified:
                     documents += [change.key, change.before, change.after]
+        for item in call_items([call for service_calls in calls.values() for call in service_calls], ""):
+            documents += [value for _, value in item.parts]
         return documents
 
 
@@ -564,9 +583,10 @@ def _observe_once(
     with httpx.Client() as client:
         workflow_results: list[WorkflowResult] = run_workflows(manifest.workflows, handles, client=client)
     base_http, target_http = HttpObserver().observe(workflow_results)
+    base_calls, target_calls = _recorded_calls(handles)
 
     if db is None:
-        return _RunObservation(base_http, target_http, None, None)
+        return _RunObservation(base_http, target_http, None, None, base_calls, target_calls)
     base_after = _settled(db.observer_class(handles.base_database_dsn), db.base_datasets, manifest)
     target_after = _settled(db.observer_class(handles.target_database_dsn), db.target_datasets, manifest)
     return _RunObservation(
@@ -574,6 +594,20 @@ def _observe_once(
         target_http,
         db.observer_class.diff(base_before, base_after),
         db.observer_class.diff(target_before, target_after),
+        base_calls,
+        target_calls,
+    )
+
+
+def _recorded_calls(handles: RunHandles) -> tuple[dict[str, list[OutboundCall]], dict[str, list[OutboundCall]]]:
+    """Each version's recorded outbound calls, per service name, copied.
+
+    Copied because a reset clears what the proxies recorded: a calibration run
+    has to keep its calls before the versions are reset for the next run.
+    """
+    return (
+        {observer.service.name: list(observer.calls) for observer in handles.base_proxy_observers},
+        {observer.service.name: list(observer.calls) for observer in handles.target_proxy_observers},
     )
 
 
@@ -587,8 +621,16 @@ def _settled(observer: DatastoreObserver, datasets: list[str], manifest: Manifes
     )
 
 
-def _outbound_diff(handles: RunHandles) -> OutboundCallDiff | None:
+def _outbound_diff(
+    handles: RunHandles,
+    config: NormalizeConfig,
+    fixed: frozenset[str],
+    instability: MeasuredInstability | None,
+) -> OutboundCallDiff | None:
     """Diff each service's base proxy against its target proxy, merged into one.
+
+    Each service is its own identity scope. Paths calibration measured as
+    unstable for an endpoint are set aside.
 
     Returns None when no proxies ran — a manifest without outbound services, or
     a direct-attach run, has nothing to compare, which is different from having
@@ -609,9 +651,19 @@ def _outbound_diff(handles: RunHandles) -> OutboundCallDiff | None:
         )
 
     merged = OutboundCallDiff()
+    unstable = instability.outbound_noise() if instability is not None else None
     for base_observer, target_observer in zip(base_observers, target_observers):
-        diff = ProxyObserver.diff(base_observer.calls, target_observer.calls)
+        diff = ProxyObserver.diff(
+            base_observer.calls,
+            target_observer.calls,
+            config,
+            service=base_observer.service.name,
+            fixed=fixed,
+            unstable=unstable,
+        )
         merged.in_both.extend(diff.in_both)
+        merged.changed.extend(diff.changed)
+        merged.suppressed += diff.suppressed
         merged.only_in_base.extend(diff.only_in_base)
         merged.only_in_target.extend(diff.only_in_target)
     return merged

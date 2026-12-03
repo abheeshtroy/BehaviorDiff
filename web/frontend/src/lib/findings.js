@@ -50,7 +50,7 @@ export function findingKey(finding) {
   const dataset = summary.match(/record (?:inserted into|deleted from|modified in) ([^\s(]+)/);
   if (dataset) return `${base}:${dataset[1]}`;
 
-  const outbound = summary.match(/outbound call ([A-Z]+ \S+) made only by/);
+  const outbound = summary.match(/outbound call ([A-Z]+ \S+) (?:made only by|changed)/);
   if (outbound) return `${base}:${outbound[1]}`;
 
   const http = summary.match(/^([A-Z]+ \S+):/);

@@ -31,6 +31,29 @@ describe("findingKey", () => {
     expect(findingKey(finding)).toBe("outbound:added:POST /charge");
   });
 
+  it("keys an outbound call both versions made differently by method and path", () => {
+    const finding = {
+      category: "outbound",
+      severity: "changed",
+      summary: "outbound call POST /v1/authorize changed: body.amount",
+    };
+    expect(findingKey(finding)).toBe("outbound:changed:POST /v1/authorize");
+  });
+
+  it("keys a database change by its dataset when the summary names its changed paths", () => {
+    const finding = {
+      category: "database",
+      severity: "changed",
+      summary: "record modified in orders (key={'id': 4}): product_id, total",
+    };
+    expect(findingKey(finding)).toBe("database:changed:orders");
+  });
+
+  it("keys an http body change by method and path when the summary names its changed paths", () => {
+    const finding = { category: "http", severity: "changed", summary: "GET /api/orders: body changed: list order (orders)" };
+    expect(findingKey(finding)).toBe("http:changed:GET /api/orders");
+  });
+
   it("degrades to category and severity when there is no subject to parse", () => {
     expect(findingKey({ category: "latency", severity: "changed", summary: "p95 rose" }))
       .toBe("latency:changed");

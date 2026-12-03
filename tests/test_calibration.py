@@ -199,3 +199,17 @@ def test_freshly_generated_ids_are_not_noise() -> None:
                          for n in range(3)])
 
     assert measured.http == {}
+
+
+def test_outbound_calls_are_measured_per_service_and_endpoint() -> None:
+    from engine.observers.proxy import OutboundCall
+
+    samples = CalibrationSamples()
+    for nonce in ("x1", "x2", "x3"):
+        base = {"payments": [OutboundCall(method="POST", path="/v1/charges", body={"amount": 10, "nonce": nonce})]}
+        target = {"payments": [OutboundCall(method="POST", path="/v1/charges", body={"amount": 10, "nonce": "y"})]}
+        samples.add_run([], [], base_calls=base, target_calls=target)
+
+    measured = samples.measure(NormalizeConfig())
+
+    assert measured.outbound == {"payments POST /v1/charges": {"body.nonce"}}

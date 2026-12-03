@@ -37,7 +37,8 @@ def http_findings(base_body, target_body, cfg=CFG, fixed=frozenset(), instabilit
 
 
 def outbound_findings(base_calls, target_calls, cfg=CFG, fixed=frozenset()):
-    diff = ProxyObserver.diff(base_calls, target_calls)            # PORT: pass config, fixed, unstable
+    diff = ProxyObserver.diff(base_calls, target_calls, cfg, service="payments",
+                              fixed=fixed, unstable=None)          # PORT: pass config, fixed, unstable
     return compare(http_diffs=[], database_diff=None, outbound_diff=diff, normalize_config=cfg,
                    total_workflows=1, total_steps=1, duration_seconds=0).findings
 
@@ -115,6 +116,25 @@ def test_R9_list_order_across_calibration_runs_does_not_hide_a_regression():
     assert len(f) == 1
 
 
+def test_R10_outbound_calls_with_their_own_new_ids_are_not_a_change():
+    assert outbound_findings([call({"order_id": g("aaaaaaaa", 1), "amount": 10})],
+                             [call({"order_id": g("bbbbbbbb", 1), "amount": 10})]) == []
+    assert outbound_findings([call(path=f"/v1/orders/{g('aaaaaaaa', 1)}/notify")],
+                             [call(path=f"/v1/orders/{g('bbbbbbbb', 1)}/notify")]) == []
+
+
+def test_R10_ignore_fields_reach_outbound_bodies():
+    cfg = NormalizeConfig(ignore_fields=["sent_at"])
+    assert outbound_findings([call({"amount": 10, "sent_at": "10:00:00"})],
+                             [call({"amount": 10, "sent_at": "10:00:01"})], cfg) == []
+
+
+def test_R10_a_changed_outbound_call_is_one_precise_finding():
+    f = outbound_findings([call({"order_id": g("aaaaaaaa", 1), "amount": 10})],
+                          [call({"order_id": g("bbbbbbbb", 1), "amount": 0})])
+    assert len(f) == 1 and f[0].severity == "changed"
+
+
 # ------------------------------------------------------------------ calibration excuses only the kind it observed
 
 def test_bench03_a_json_body_becoming_varying_text_is_reported_end_to_end():
@@ -149,3 +169,18 @@ def test_a_database_column_measured_as_text_turning_into_a_number_is_reported():
     f = db_findings(delta("orders", "id", modified=[rec("x")]), delta("orders", "id", modified=[rec(7)]),
                     fixed={P1}, instability=measured)
     assert [x.changed_paths for x in f] == [["token"]]
+
+
+def test_an_outbound_field_measured_as_text_that_disappears_is_reported():
+    runs = [[call({"amount": 10, "nonce": f"n{n}"})] for n in range(3)]
+    samples = CalibrationSamples()
+    for r in runs:
+        samples.add_run([], [], base_calls={"payments": r}, target_calls={"payments": r})
+    measured = samples.measure(CFG)
+    unstable = measured.outbound_noise()
+    noisy = ProxyObserver.diff([call({"amount": 10, "nonce": "x"})], [call({"amount": 10, "nonce": "y"})], CFG,
+                               service="payments", unstable=unstable)
+    assert noisy.changed == [] and noisy.suppressed == 1
+    gone = ProxyObserver.diff([call({"amount": 10, "nonce": "x"})], [call({"amount": 10})], CFG,
+                              service="payments", unstable=unstable)
+    assert [c.changed_paths for c in gone.changed] == [["body.nonce"]]

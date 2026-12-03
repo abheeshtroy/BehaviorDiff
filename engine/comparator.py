@@ -275,6 +275,17 @@ def _compare_database(
 
 def _compare_outbound(diff: OutboundCallDiff) -> list[Finding]:
     findings: list[Finding] = []
+    for change in diff.changed:
+        findings.append(
+            Finding(
+                category="outbound",
+                summary=f"outbound call {change.endpoint} changed: {', '.join(change.changed_paths)}",
+                evidence_base=change.base.model_dump(),
+                evidence_target=change.target.model_dump(),
+                severity="changed",
+                changed_paths=change.changed_paths,
+            )
+        )
     for call in diff.only_in_base:
         findings.append(_outbound_finding(call, only_in="base"))
     for call in diff.only_in_target:

@@ -27,7 +27,12 @@ Instability is scoped as narrowly as it was measured:
     column it starts at; a record one run has and the other doesn't makes
     every column it holds unstable.
 
-A field unstable in one step or dataset is suppressed only there. The unstable
+  - Outbound calls, per service and endpoint ("<service> <METHOD> <path
+    template>"). Each later run's calls to a service are matched against run
+    1's with the same matcher the comparison uses; unstable paths read
+    "body.nonce", "query.ts".
+
+A field unstable in one step, dataset or endpoint is suppressed only there. The unstable
 sets of base and target are unioned: noise in either version is noise.
 """
 
@@ -44,6 +49,7 @@ from engine.bodies import calibrate
 from engine.identity import Identity, Noise, Overlay, diff_paths, kind_of, record_kinds
 from engine.observers.datastore import DBDiff, match_deltas
 from engine.observers.http import HttpObservation
+from engine.observers.proxy import OutboundCall, unstable_call_paths
 
 log = structlog.get_logger(__name__)
 
@@ -80,6 +86,12 @@ class MeasuredInstability(BaseModel):
     # dataset -> per version, column -> kinds of value seen where it varied.
     # Calibration only excuses differences of the kind it observed.
     database_kinds: dict[str, PathKinds] = Field(default_factory=dict)
+    # outbound call group ("<service> <METHOD> <path template>") -> unstable
+    # paths in star form, relative to the call: "body.nonce", "query.ts".
+    outbound: dict[str, set[str]] = Field(default_factory=dict)
+    # outbound call group -> per version, path -> kinds of value seen where it
+    # varied. Calibration only excuses differences of the kind it observed.
+    outbound_kinds: dict[str, PathKinds] = Field(default_factory=dict)
 
     def http_paths(self, workflow: str, step_index: int) -> set[str]:
         return self.http.get(workflow, {}).get(step_index, set())
@@ -98,10 +110,19 @@ class MeasuredInstability(BaseModel):
         kinds = self.database_kinds.get(dataset, PathKinds())
         return Noise(self.database_columns(dataset), [kinds.base, kinds.target])
 
+    def outbound_noise(self) -> dict[str, Noise]:
+        """Per outbound call group, its unstable paths with the kinds each version showed."""
+        return {
+            group: Noise(paths, [kinds.base, kinds.target])
+            for group, paths in self.outbound.items()
+            for kinds in [self.outbound_kinds.get(group, PathKinds())]
+        }
+
     @property
     def unstable_field_count(self) -> int:
         http = sum(len(paths) for steps in self.http.values() for paths in steps.values())
-        return http + sum(len(columns) for columns in self.database.values())
+        outbound = sum(len(paths) for paths in self.outbound.values())
+        return http + sum(len(columns) for columns in self.database.values()) + outbound
 
 
 def body_path(path: str) -> str:
@@ -176,6 +197,8 @@ class CalibrationSamples:
     def __init__(self) -> None:
         self._http: dict[str, list[list[HttpObservation]]] = {"base": [], "target": []}
         self._database: dict[str, list[DBDiff]] = {"base": [], "target": []}
+        # One dict per run: outbound service name -> the calls it received.
+        self._outbound: dict[str, list[dict[str, list[OutboundCall]]]] = {"base": [], "target": []}
 
     @property
     def runs(self) -> int:
@@ -187,10 +210,18 @@ class CalibrationSamples:
         target_http: list[HttpObservation],
         base_delta: DBDiff | None = None,
         target_delta: DBDiff | None = None,
+        base_calls: dict[str, list[OutboundCall]] | None = None,
+        target_calls: dict[str, list[OutboundCall]] | None = None,
     ) -> None:
-        """Record one run of the workflows against both versions."""
+        """Record one run of the workflows against both versions.
+
+        base_calls and target_calls are each version's outbound calls in this
+        run, per service name; None when no outbound services were observed.
+        """
         self._http["base"].append(list(base_http))
         self._http["target"].append(list(target_http))
+        self._outbound["base"].append({name: list(calls) for name, calls in (base_calls or {}).items()})
+        self._outbound["target"].append({name: list(calls) for name, calls in (target_calls or {}).items()})
         if (base_delta is None) != (target_delta is None):
             raise ValueError("a calibration run needs a database delta for both versions or for neither")
         if base_delta is not None and target_delta is not None:
@@ -232,6 +263,14 @@ class CalibrationSamples:
                 measured.database.setdefault(dataset, set()).update(columns)
                 for kinds in columns.versions:
                     measured.database_kinds.setdefault(dataset, PathKinds()).add(label, kinds)
+
+        for label in ("base", "target"):
+            runs = self._outbound[label]
+            for service in sorted({name for run in runs for name in run}):
+                per_run = [run.get(service, []) for run in runs]
+                for group, paths in unstable_call_paths(per_run, config, service=service, fixed=fixed).items():
+                    measured.outbound.setdefault(group, set()).update(paths)
+                    measured.outbound_kinds.setdefault(group, PathKinds()).add(label, paths.versions[0])
 
         log.info(
             "calibration measured",

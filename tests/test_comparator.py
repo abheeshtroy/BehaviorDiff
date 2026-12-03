@@ -222,7 +222,7 @@ def test_postgres_inserted_and_deleted_records_produce_findings() -> None:
 def test_outbound_call_only_in_target_produces_finding() -> None:
     base_calls: list[OutboundCall] = []
     target_calls = [OutboundCall(method="POST", path="/v1/authorize", body={"amount": 10})]
-    outbound_diff = ProxyObserver.diff(base_calls, target_calls)
+    outbound_diff = ProxyObserver.diff(base_calls, target_calls, _config(), service="payments")
 
     result = compare(
         http_diffs=[],
@@ -241,7 +241,7 @@ def test_outbound_call_only_in_target_produces_finding() -> None:
 
 def test_outbound_calls_in_both_produce_no_finding() -> None:
     call = OutboundCall(method="GET", path="/v1/status")
-    outbound_diff = ProxyObserver.diff([call], [call])
+    outbound_diff = ProxyObserver.diff([call], [call], _config(), service="payments")
 
     result = compare(
         http_diffs=[],
@@ -665,3 +665,21 @@ def test_fixed_identifiers_compare_exactly_and_generated_ones_bind() -> None:
     assert _body_finding({"product_id": p1}, {"product_id": p2}) == []
     [finding] = _body_finding({"product_id": p1}, {"product_id": p2}, fixed={p1, p2})
     assert finding.changed_paths == ["product_id"]
+
+
+def test_a_call_made_differently_is_one_changed_outbound_finding() -> None:
+    base_calls = [OutboundCall(method="POST", path="/v1/authorize", body={"amount": 10})]
+    target_calls = [OutboundCall(method="POST", path="/v1/authorize", body={"amount": 0})]
+
+    result = compare(
+        http_diffs=[], database_diff=None,
+        outbound_diff=ProxyObserver.diff(base_calls, target_calls, _config(), service="payments"),
+        normalize_config=_config(), **_metadata_kwargs(),
+    )
+
+    [finding] = result.findings
+    assert finding.severity == "changed"
+    assert finding.summary == "outbound call POST /v1/authorize changed: body.amount"
+    assert finding.changed_paths == ["body.amount"]
+    assert finding.evidence_base["body"] == {"amount": 10}
+    assert finding.evidence_target["body"] == {"amount": 0}

@@ -9,21 +9,30 @@ Recording and matching are kept separate from the socket server: record()
 and diff() are plain methods over OutboundCall data, so they can be tested
 without binding a port. The server itself (start/stop) exists for real runs
 only.
+
+Calls are paired between base and target by the identity-aware matcher
+(engine/matching.py), never by position or literal equality: each call is an
+item grouped by service and endpoint (ids in the path become {id}), compared
+by its path segments, query and body. A call carrying the run's own new ids
+is the same call; a call made differently is one changed call naming the
+paths that differ.
 """
 
 from __future__ import annotations
 
 import json
 import threading
-from collections import defaultdict
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import urlsplit
 
 import structlog
 from pydantic import BaseModel, Field
 
-from engine.manifest import MockResponse, OutboundService
+from engine.identity import UUID_RE, Identity, Noise, excused, record_kinds
+from engine.manifest import MockResponse, NormalizeConfig, OutboundService
+from engine.matching import Item, changed_paths, match_items, star
 
 log = structlog.get_logger(__name__)
 
@@ -41,12 +50,27 @@ class OutboundCall(BaseModel):
     body: Any = None
 
 
-class OutboundCallDiff(BaseModel):
-    """Recorded outbound calls, partitioned by whether both versions made them."""
+class OutboundCallChange(BaseModel):
+    """The same call, made differently by each version."""
 
+    base: OutboundCall
+    target: OutboundCall
+    # "<METHOD> <path template>", ids in the path shown as {id}.
+    endpoint: str
+    # Relative to the part that changed: "body.amount", "path[2]", "query.page".
+    changed_paths: list[str]
+
+
+class OutboundCallDiff(BaseModel):
+    """Recorded outbound calls, partitioned by whether both versions made them, and how."""
+
+    # Calls both versions made, with nothing reportable changed (base's side).
     in_both: list[OutboundCall] = Field(default_factory=list)
+    changed: list[OutboundCallChange] = Field(default_factory=list)
     only_in_base: list[OutboundCall] = Field(default_factory=list)
     only_in_target: list[OutboundCall] = Field(default_factory=list)
+    # Paired calls (counted in in_both) whose every change was measured noise.
+    suppressed: int = 0
 
 
 def _decode_body(raw_body: bytes) -> Any:
@@ -58,8 +82,50 @@ def _decode_body(raw_body: bytes) -> Any:
         return raw_body.decode("utf-8", errors="replace")
 
 
-def _call_signature(call: OutboundCall) -> tuple[str, str, str]:
-    return (call.method.upper(), call.path, json.dumps(call.body, sort_keys=True, default=str))
+def endpoint_of(call: OutboundCall) -> str:
+    """"<METHOD> <path template>": the path without its query, UUID segments as {id}."""
+    path = call.path.partition("?")[0]
+    segments = [s for s in path.split("/") if s]
+    return f"{call.method.upper()} /" + "/".join("{id}" if UUID_RE.match(s) else s for s in segments)
+
+
+def call_items(calls: list[OutboundCall], service: str) -> list[Item]:
+    """The outbound adapter: each call is one item, grouped by service and endpoint.
+
+    Calls to different services never pair. A call's parts are its path
+    segments, its query and its body, each compared with paths relative to
+    the part, so ignore_fields written for a body apply to the request body.
+    """
+    items: list[Item] = []
+    for call in calls:
+        path, _, query = call.path.partition("?")
+        segments = [s for s in path.split("/") if s]
+        items.append(Item(group=f"{service} {endpoint_of(call)}",
+                          parts=[("path", segments),
+                                 ("query", dict(urllib.parse.parse_qsl(query, keep_blank_values=True))),
+                                 ("body", call.body)],
+                          compared=["path", "query", "body"],
+                          payload=call))
+    return items
+
+
+def unstable_call_paths(
+    runs: list[list[OutboundCall]], config: NormalizeConfig, *, service: str, fixed: Iterable[str] = frozenset()
+) -> dict[str, Noise]:
+    """Outbound calibration: per endpoint group, the paths (star form) that varied across identical runs.
+
+    Each group's paths are a Noise carrying the kinds of value this version
+    showed at them where they varied.
+    """
+    result: dict[str, dict[str, set[str]]] = {}
+    for later in runs[1:]:
+        i = Identity(config, fixed)
+        m = match_items(call_items(runs[0], service), call_items(later, service), i)
+        for b, t in m.pairs:
+            kinds = result.setdefault(b.group, {})
+            for p in changed_paths(b, t, i):
+                record_kinds(kinds, star(p), p)
+    return {g: Noise(k, [k]) for g, k in result.items() if k}
 
 
 class ProxyObserver:
@@ -127,32 +193,43 @@ class ProxyObserver:
         return mock
 
     @staticmethod
-    def diff(base_calls: list[OutboundCall], target_calls: list[OutboundCall]) -> OutboundCallDiff:
-        """Compare calls recorded during a base run vs a target run.
+    def diff(
+        base_calls: list[OutboundCall],
+        target_calls: list[OutboundCall],
+        config: NormalizeConfig,
+        *,
+        service: str,
+        fixed: Iterable[str] = frozenset(),
+        unstable: dict[str, Noise] | None = None,
+    ) -> OutboundCallDiff:
+        """Compare the calls one service received from a base run and a target run.
 
-        Pure function over already-recorded calls. Matches by (method, path,
-        body) as a multiset: identical calls are paired one-to-one, so
-        repeated calls made by only one version still show up as extras.
+        Pure function over already-recorded calls. Calls pair without trusting
+        order or generated ids; the service is one identity scope. A paired
+        call whose path, query or body differs is a change naming the paths
+        that differ, after setting aside the paths calibration measured as
+        unstable for its endpoint (unstable, keyed by the call's group,
+        "<service> <METHOD> <path template>"), when the change is of a kind
+        calibration observed there. Headers are not compared.
         """
-        target_by_sig: dict[tuple[str, str, str], list[int]] = defaultdict(list)
-        for idx, call in enumerate(target_calls):
-            target_by_sig[_call_signature(call)].append(idx)
-
-        matched_target_idxs: set[int] = set()
-        in_both: list[OutboundCall] = []
-        only_in_base: list[OutboundCall] = []
-        for call in base_calls:
-            candidates = target_by_sig.get(_call_signature(call), [])
-            match = next((idx for idx in candidates if idx not in matched_target_idxs), None)
-            if match is None:
-                only_in_base.append(call)
-            else:
-                matched_target_idxs.add(match)
-                in_both.append(call)
-
-        only_in_target = [call for idx, call in enumerate(target_calls) if idx not in matched_target_idxs]
-
-        return OutboundCallDiff(in_both=in_both, only_in_base=only_in_base, only_in_target=only_in_target)
+        identity = Identity(config, fixed)
+        m = match_items(call_items(base_calls, service), call_items(target_calls, service), identity)
+        result = OutboundCallDiff(
+            only_in_base=[item.payload for item in m.left_b],
+            only_in_target=[item.payload for item in m.left_t],
+        )
+        for b, t in m.pairs:
+            noise = (unstable or {}).get(b.group, Noise())
+            changed = changed_paths(b, t, identity)
+            paths = [str(p) for p in changed if not excused(noise, star(p), p)]
+            if not paths:
+                result.in_both.append(b.payload)
+                result.suppressed += bool(changed)
+                continue
+            result.changed.append(
+                OutboundCallChange(base=b.payload, target=t.payload, endpoint=endpoint_of(b.payload), changed_paths=paths)
+            )
+        return result
 
 
 def _make_handler(observer: ProxyObserver) -> type[BaseHTTPRequestHandler]:
