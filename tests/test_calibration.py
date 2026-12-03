@@ -140,6 +140,20 @@ def test_a_column_varying_across_runs_is_unstable_for_its_dataset() -> None:
     assert measured.database_columns("payments") == set()
 
 
+def test_a_varying_column_records_the_kinds_each_version_showed() -> None:
+    samples = CalibrationSamples()
+    for n, token in enumerate(("a", None, "c")):
+        samples.add_run([], [], _delta([{"id": 1, "token": token, "total": 5}]),
+                        _delta([{"id": 1, "token": f"t{n}", "total": 5}]))
+
+    measured = samples.measure(NormalizeConfig())
+
+    assert measured.database_kinds["orders"].base == {"token": {"string", "null"}}
+    assert measured.database_kinds["orders"].target == {"token": {"string"}}
+    noise = measured.database_noise("orders")
+    assert noise == {"token"} and noise.versions == [{"token": {"string", "null"}}, {"token": {"string"}}]
+
+
 def test_a_modified_record_is_measured_by_its_after_values() -> None:
     samples = CalibrationSamples()
     for seen in (1, 2):

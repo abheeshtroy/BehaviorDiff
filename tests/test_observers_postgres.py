@@ -171,7 +171,7 @@ def test_compare_deltas_identical_deltas_produce_no_findings() -> None:
         [{"id": 1, "status": "shipped"}, {"id": 2, "status": "pending"}],
     )
 
-    result = PostgresObserver.compare_deltas(base_delta, target_delta)
+    result = PostgresObserver.compare_deltas(base_delta, target_delta, NormalizeConfig())
 
     assert result.datasets["orders"].inserted == []
     assert result.datasets["orders"].deleted == []
@@ -182,7 +182,7 @@ def test_compare_deltas_insert_asymmetry_only_base_is_deleted_finding() -> None:
     base_delta = _delta("orders", ["id"], [], [{"id": 1, "status": "pending"}])
     target_delta = _delta("orders", ["id"], [], [])
 
-    result = PostgresObserver.compare_deltas(base_delta, target_delta)
+    result = PostgresObserver.compare_deltas(base_delta, target_delta, NormalizeConfig())
 
     assert result.datasets["orders"].deleted == [{"id": 1, "status": "pending"}]
     assert result.datasets["orders"].inserted == []
@@ -193,7 +193,7 @@ def test_compare_deltas_insert_asymmetry_only_target_is_inserted_finding() -> No
     base_delta = _delta("orders", ["id"], [], [])
     target_delta = _delta("orders", ["id"], [], [{"id": 1, "status": "pending"}])
 
-    result = PostgresObserver.compare_deltas(base_delta, target_delta)
+    result = PostgresObserver.compare_deltas(base_delta, target_delta, NormalizeConfig())
 
     assert result.datasets["orders"].inserted == [{"id": 1, "status": "pending"}]
     assert result.datasets["orders"].deleted == []
@@ -204,7 +204,7 @@ def test_compare_deltas_both_insert_same_key_different_values_is_modified() -> N
     base_delta = _delta("orders", ["id"], [], [{"id": 1, "status": "pending"}])
     target_delta = _delta("orders", ["id"], [], [{"id": 1, "status": "cancelled"}])
 
-    result = PostgresObserver.compare_deltas(base_delta, target_delta)
+    result = PostgresObserver.compare_deltas(base_delta, target_delta, NormalizeConfig())
 
     [modified] = result.datasets["orders"].modified
     assert modified.key == {"id": 1}
@@ -219,7 +219,7 @@ def test_compare_deltas_delete_asymmetry_only_base_is_inserted_finding() -> None
     base_delta = _delta("orders", ["id"], [{"id": 1, "status": "pending"}], [])
     target_delta = _delta("orders", ["id"], [{"id": 1, "status": "pending"}], [{"id": 1, "status": "pending"}])
 
-    result = PostgresObserver.compare_deltas(base_delta, target_delta)
+    result = PostgresObserver.compare_deltas(base_delta, target_delta, NormalizeConfig())
 
     assert result.datasets["orders"].inserted == [{"id": 1, "status": "pending"}]
     assert result.datasets["orders"].deleted == []
@@ -230,7 +230,7 @@ def test_compare_deltas_delete_asymmetry_only_target_is_deleted_finding() -> Non
     base_delta = _delta("orders", ["id"], [{"id": 1, "status": "pending"}], [{"id": 1, "status": "pending"}])
     target_delta = _delta("orders", ["id"], [{"id": 1, "status": "pending"}], [])
 
-    result = PostgresObserver.compare_deltas(base_delta, target_delta)
+    result = PostgresObserver.compare_deltas(base_delta, target_delta, NormalizeConfig())
 
     assert result.datasets["orders"].deleted == [{"id": 1, "status": "pending"}]
     assert result.datasets["orders"].inserted == []
@@ -241,7 +241,7 @@ def test_compare_deltas_modify_only_one_side_is_modified_finding() -> None:
     base_delta = _delta("orders", ["id"], [{"id": 1, "status": "pending"}], [{"id": 1, "status": "shipped"}])
     target_delta = _delta("orders", ["id"], [{"id": 1, "status": "pending"}], [{"id": 1, "status": "pending"}])
 
-    result = PostgresObserver.compare_deltas(base_delta, target_delta)
+    result = PostgresObserver.compare_deltas(base_delta, target_delta, NormalizeConfig())
 
     [modified] = result.datasets["orders"].modified
     assert modified.key == {"id": 1}
@@ -253,7 +253,7 @@ def test_compare_deltas_modify_both_sides_compares_after_values() -> None:
     base_delta = _delta("orders", ["id"], [{"id": 1, "status": "pending"}], [{"id": 1, "status": "shipped"}])
     target_delta = _delta("orders", ["id"], [{"id": 1, "status": "pending"}], [{"id": 1, "status": "cancelled"}])
 
-    result = PostgresObserver.compare_deltas(base_delta, target_delta)
+    result = PostgresObserver.compare_deltas(base_delta, target_delta, NormalizeConfig())
 
     [modified] = result.datasets["orders"].modified
     assert modified.key == {"id": 1}
@@ -276,7 +276,7 @@ def test_compare_deltas_mixed_scenario_across_multiple_categories() -> None:
         [{"id": 1, "status": "pending"}, {"id": 2, "status": "shipped"}, {"id": 3, "status": "pending"}],
     )
 
-    result = PostgresObserver.compare_deltas(base_delta, target_delta)
+    result = PostgresObserver.compare_deltas(base_delta, target_delta, NormalizeConfig())
     table = result.datasets["orders"]
 
     # base deleted id=1, target kept it -> still exists on target's side -> "inserted"

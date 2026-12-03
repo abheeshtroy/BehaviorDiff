@@ -8,8 +8,8 @@ nondeterministic — it cannot be evidence of a behavioral difference between
 base and target, so the comparator must not report it.
 
 This module is the pure half of that. It collects per-run observations,
-runs normalizer.detect_instability over them per surface, and answers "is this
-path unstable?" for the comparator. Standing the versions back up between runs
+measures what varied between them per surface, and answers "is this path
+unstable?" for the comparator. Standing the versions back up between runs
 is the orchestrator's job; deciding when to run is the pipeline's.
 
 Instability is scoped as narrowly as it was measured:
@@ -17,10 +17,12 @@ Instability is scoped as narrowly as it was measured:
   - HTTP, per (workflow, step_index). Each run of a step is observed as
     {"status": ..., "headers": {...}, "body": ...}, so unstable paths read
     "status", "headers.date", "body.items[0].price".
-  - Database, per dataset. Each run's delta for a dataset is observed as
-    {"inserted": [...], "deleted": [...], "modified": [...after records...]},
-    and an unstable path is reduced to the column it ends in, since a delta's
-    record positions mean nothing to the comparator.
+  - Database, per dataset. Each later run's delta is matched against run 1's
+    with the same identity-aware matcher the comparison uses
+    (observers/datastore.match_deltas), so record order and freshly generated
+    ids never make a column look unstable. A changed path is reduced to the
+    column it starts at; a record one run has and the other doesn't makes
+    every column it holds unstable.
 
 A field unstable in one step or dataset is suppressed only there. The unstable
 sets of base and target are unioned: noise in either version is noise.
@@ -29,21 +31,30 @@ sets of base and target are unioned: noise in either version is noise.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Iterable
 
 import structlog
 from pydantic import BaseModel, Field
 
 from engine.manifest import NormalizeConfig
+from engine.identity import Identity, Noise, kind_of, record_kinds
 from engine.normalizer import detect_instability
-from engine.observers.datastore import DatasetDiff, DBDiff
+from engine.observers.datastore import DBDiff, match_deltas
 from engine.observers.http import HttpObservation
 
 log = structlog.get_logger(__name__)
 
-# A database delta path is "<kind>[<record>].<column path>"; the column path is
-# what the comparator can act on.
-_DELTA_RECORD_PREFIX = re.compile(r"^(?:inserted|deleted|modified)\[\d+\]\.?")
+
+class PathKinds(BaseModel):
+    """Per version, the kinds of value seen at each unstable path where it differed."""
+
+    base: dict[str, set[str]] = Field(default_factory=dict)
+    target: dict[str, set[str]] = Field(default_factory=dict)
+
+    def add(self, label: str, kinds: dict[str, set[str]]) -> None:
+        mine = self.base if label == "base" else self.target
+        for path, seen in kinds.items():
+            mine.setdefault(path, set()).update(seen)
 
 
 class MeasuredInstability(BaseModel):
@@ -56,12 +67,19 @@ class MeasuredInstability(BaseModel):
     http: dict[str, dict[int, set[str]]] = Field(default_factory=dict)
     # dataset -> unstable column paths.
     database: dict[str, set[str]] = Field(default_factory=dict)
+    # dataset -> per version, column -> kinds of value seen where it varied.
+    # Calibration only excuses differences of the kind it observed.
+    database_kinds: dict[str, PathKinds] = Field(default_factory=dict)
 
     def http_paths(self, workflow: str, step_index: int) -> set[str]:
         return self.http.get(workflow, {}).get(step_index, set())
 
     def database_columns(self, dataset: str) -> set[str]:
         return self.database.get(dataset, set())
+
+    def database_noise(self, dataset: str) -> Noise:
+        kinds = self.database_kinds.get(dataset, PathKinds())
+        return Noise(self.database_columns(dataset), [kinds.base, kinds.target])
 
     @property
     def unstable_field_count(self) -> int:
@@ -74,17 +92,38 @@ def http_sample(observation: HttpObservation) -> dict[str, Any]:
     return {"status": observation.status_code, "headers": observation.headers, "body": observation.body}
 
 
-def database_sample(dataset_diff: DatasetDiff) -> dict[str, Any]:
-    """One dataset's delta as calibration sees it.
+def column_of(path: str) -> str:
+    """The column a record-relative path starts at: "meta.tags[0]" -> "meta"."""
+    return re.split(r"[.\[]", path, maxsplit=1)[0]
 
-    A modified record is represented by its after values: every run starts from
-    the same seed, so the before side is the seed and cannot vary.
+
+def _leaf_paths(value: Any, path: str = "") -> list[tuple[str, Any]]:
+    if isinstance(value, dict):
+        return [p for k, c in value.items() for p in _leaf_paths(c, f"{path}.{k}" if path else str(k))]
+    return [(path, value)]
+
+
+def unstable_columns(
+    deltas: list[DBDiff], config: NormalizeConfig, fixed: Iterable[str] = frozenset()
+) -> dict[str, Noise]:
+    """Database calibration: match each later run to run 1, collect columns that differ.
+
+    Each dataset's columns come back as a Noise carrying the kinds of value
+    this version showed in them where they differed; a record one run has
+    and the other doesn't shows "absent" beside its values' kinds.
     """
-    return {
-        "inserted": dataset_diff.inserted,
-        "deleted": dataset_diff.deleted,
-        "modified": [change.after for change in dataset_diff.modified],
-    }
+    result: dict[str, dict[str, set[str]]] = {}
+    for later in deltas[1:]:
+        diff, _ = match_deltas(deltas[0], later, Identity(config, fixed))
+        for ds, dd in diff.datasets.items():
+            kinds = result.setdefault(ds, {})
+            for rc in dd.modified:
+                for p in rc.changes():
+                    record_kinds(kinds, column_of(p), p)
+            for rec in dd.inserted + dd.deleted:
+                for p, leaf in _leaf_paths(rec):
+                    kinds.setdefault(column_of(p), set()).update((kind_of(leaf), "absent"))
+    return {ds: Noise(k, [k]) for ds, k in result.items() if k}
 
 
 class CalibrationSamples:
@@ -114,12 +153,13 @@ class CalibrationSamples:
             self._database["base"].append(base_delta)
             self._database["target"].append(target_delta)
 
-    def measure(self, config: NormalizeConfig) -> MeasuredInstability:
+    def measure(self, config: NormalizeConfig, fixed: Iterable[str] = frozenset()) -> MeasuredInstability:
         """Find the fields that varied across runs of the same version, unioned over both versions.
 
-        Each run is normalized with the manifest's rules first (inside
-        detect_instability), so a field a rule already handles is never
-        counted as measured noise.
+        The manifest's rules apply first, so a field a rule already handles is
+        never counted as measured noise. fixed names the identifier values
+        known to be the same everywhere (matching.collect_fixed); every other
+        identifier is generated, and only its one-to-one consistency counts.
         """
         measured = MeasuredInstability(runs=self.runs)
         if self.runs < 2:
@@ -139,13 +179,10 @@ class CalibrationSamples:
             deltas = self._database[label]
             if not deltas:
                 continue
-            datasets = sorted({dataset for delta in deltas for dataset in delta.datasets})
-            for dataset in datasets:
-                runs = [database_sample(delta.datasets.get(dataset, DatasetDiff())) for delta in deltas]
-                columns = {_column_of(path) for path in detect_instability(runs, config)}
-                columns.discard("")
-                if columns:
-                    measured.database.setdefault(dataset, set()).update(columns)
+            for dataset, columns in unstable_columns(deltas, config, fixed).items():
+                measured.database.setdefault(dataset, set()).update(columns)
+                for kinds in columns.versions:
+                    measured.database_kinds.setdefault(dataset, PathKinds()).add(label, kinds)
 
         log.info(
             "calibration measured",
@@ -165,10 +202,6 @@ def _group_http(runs: list[list[HttpObservation]]) -> dict[tuple[str, int], list
                 http_sample(observation)
             )
     return grouped
-
-
-def _column_of(delta_path: str) -> str:
-    return _DELTA_RECORD_PREFIX.sub("", delta_path, count=1)
 
 
 def _leaves(value: Any, path: str, out: dict[str, Any]) -> None:

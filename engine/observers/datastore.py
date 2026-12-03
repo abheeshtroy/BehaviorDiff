@@ -28,13 +28,14 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Iterable
 
 import structlog
 from pydantic import BaseModel, Field
 
+from engine.identity import _ABSENT, KINDS, ChangedPath, Identity, diff_paths, kinds_at
 from engine.manifest import NormalizeConfig
-from engine.normalizer import Normalizer
+from engine.matching import Item, Match, changed_paths, match_items
 
 log = structlog.get_logger(__name__)
 
@@ -60,6 +61,23 @@ class RecordChange(BaseModel):
     key: dict[str, Any]
     before: dict[str, Any]
     after: dict[str, Any]
+    # Paths (relative to the record) whose values differ, as the matcher found
+    # them. The comparator reports these and never re-derives them; empty
+    # means nothing reportable changed (only ignored fields, say).
+    changed_paths: list[str] = Field(default_factory=list)
+    # path -> the (before kind, after kind) pairs seen there. In memory only,
+    # for setting aside measured noise; not part of the stored result.
+    changed_kinds: dict[str, list[tuple[str, str]]] = Field(default_factory=dict, exclude=True)
+
+    @classmethod
+    def of(cls, key: dict[str, Any], before: dict[str, Any], after: dict[str, Any],
+           changed: list[str]) -> "RecordChange":
+        return cls(key=key, before=before, after=after, changed_paths=[str(p) for p in changed],
+                   changed_kinds={str(p): sorted(kinds_at(p)) for p in changed})
+
+    def changes(self) -> list[ChangedPath]:
+        """The changed paths, each carrying the kinds of value on either side."""
+        return [ChangedPath(p, self.changed_kinds.get(p, ())) for p in self.changed_paths]
 
 
 class DatasetDiff(BaseModel):
@@ -171,9 +189,9 @@ class DatastoreObserver(ABC):
 
     @staticmethod
     def compare_deltas(
-        base_delta: DBDiff, target_delta: DBDiff, config: NormalizeConfig | None = None
+        base_delta: DBDiff, target_delta: DBDiff, config: NormalizeConfig, *, fixed: Iterable[str] = frozenset()
     ) -> DBDiff:
-        return compare_deltas(base_delta, target_delta, config)
+        return compare_deltas(base_delta, target_delta, config, fixed=fixed)
 
 
 def _same_state(first: Snapshot, second: Snapshot) -> bool:
@@ -223,7 +241,93 @@ def diff(before: Snapshot, after: Snapshot) -> DBDiff:
     return DBDiff(datasets=datasets, key_fields=key_fields)
 
 
-def compare_deltas(base_delta: DBDiff, target_delta: DBDiff, config: NormalizeConfig | None = None) -> DBDiff:
+def db_items(delta: DBDiff, key_fields: dict[str, list[str]]) -> list[Item]:
+    """The database adapter: each record in a delta is one item for the matcher.
+
+    Items group by dataset and kind (inserted, deleted, modified), so only like
+    pairs with like. An inserted or deleted record is one part, "record"; a
+    modified record carries its key, before and after values, and only its
+    after values are reported. The key fields are the item's fixed key when
+    their values are fixed identifiers; generated keys are matched by content.
+    """
+    items: list[Item] = []
+    for ds in sorted(delta.datasets):
+        kf = key_fields.get(ds, [])
+        for kind in KINDS:
+            for rec in getattr(delta.datasets[ds], kind):
+                if kind == "modified":
+                    items.append(Item(group=f"{ds}\x00{kind}",
+                                      parts=[("key", rec.key), ("before", rec.before), ("after", rec.after)],
+                                      compared=["after"],
+                                      keyvals=[(f, rec.key.get(f, _ABSENT)) for f in kf],
+                                      key_paths=frozenset(f"{p}:{f}" for p in ("key", "before", "after") for f in kf),
+                                      payload=(ds, kind, rec)))
+                else:
+                    items.append(Item(group=f"{ds}\x00{kind}", parts=[("record", rec)], compared=["record"],
+                                      keyvals=[(f, rec.get(f, _ABSENT)) for f in kf],
+                                      key_paths=frozenset(f"record:{f}" for f in kf),
+                                      payload=(ds, kind, rec)))
+    return items
+
+
+def match_deltas(base_delta: DBDiff, target_delta: DBDiff, identity: Identity) -> tuple[DBDiff, Match]:
+    """compare_deltas over an Identity the caller holds, also returning the raw Match.
+
+    The Match says whether the two deltas are structurally different and
+    whether the bounded search gave up anywhere; compare_deltas is the
+    everyday entry point.
+    """
+    datasets = sorted(set(base_delta.datasets) | set(target_delta.datasets))
+    key_fields = {ds: (base_delta.key_fields.get(ds) or target_delta.key_fields.get(ds) or []) for ds in datasets}
+    i = identity
+    m = match_items(db_items(base_delta, key_fields), db_items(target_delta, key_fields), i)
+
+    out = {ds: DatasetDiff() for ds in datasets}
+
+    def keyed(rec: Any, kind: str, kf: list[str]) -> dict[str, Any]:
+        source = rec.key if kind == "modified" else rec
+        return {f: source.get(f) for f in kf}
+
+    for b, t in m.pairs:
+        changed = changed_paths(b, t, i)
+        if changed:
+            ds, kind, rec_b = b.payload
+            _, _, rec_t = t.payload
+            before = rec_b.after if kind == "modified" else rec_b
+            after = rec_t.after if kind == "modified" else rec_t
+            out[ds].modified.append(
+                RecordChange.of(keyed(rec_b, kind, key_fields[ds]), before, after, changed)
+            )
+    for item in m.left_b:
+        ds, kind, rec = item.payload
+        if kind == "inserted":
+            out[ds].deleted.append(rec)        # base wrote it, target never did
+        elif kind == "deleted":
+            out[ds].inserted.append(rec)       # base deleted it, target still has it
+        else:
+            out[ds].modified.append(RecordChange.of(rec.key, rec.after, rec.before,
+                                                    diff_paths(rec.after, rec.before, i, None)))
+    for item in m.left_t:
+        ds, kind, rec = item.payload
+        if kind == "inserted":
+            out[ds].inserted.append(rec)
+        elif kind == "deleted":
+            out[ds].deleted.append(rec)
+        else:
+            out[ds].modified.append(RecordChange.of(rec.key, rec.before, rec.after,
+                                                    diff_paths(rec.before, rec.after, i, None)))
+
+    for ds, dd in out.items():
+        kf = key_fields[ds]
+        dd.inserted.sort(key=lambda record: _key_sort_key(tuple(record.get(f) for f in kf)))
+        dd.deleted.sort(key=lambda record: _key_sort_key(tuple(record.get(f) for f in kf)))
+        dd.modified.sort(key=lambda change: _key_sort_key(tuple(change.key.get(f) for f in kf)))
+    return DBDiff(datasets=out, key_fields=key_fields), m
+
+
+def compare_deltas(
+    base_delta: DBDiff, target_delta: DBDiff, config: NormalizeConfig, *, fixed: Iterable[str] = frozenset()
+) -> DBDiff:
     """Compare what changed in base's own database against what changed in target's own database.
 
     With separate databases per version, comparing final states directly
@@ -233,202 +337,35 @@ def compare_deltas(base_delta: DBDiff, target_delta: DBDiff, config: NormalizeCo
     versions inserted/modified/deleted identically cancels out; only
     genuine behavioral divergence between the two deltas remains.
 
-    Per dataset, inserts and deletes are compared by key:
-      - present in only one side's insert set -> an added/removed finding
-      - inserted by both with different values -> a modified finding
-    Deletes mirror this with the polarity flipped, since "only base
-    deleted this record" means the record still exists in target's database.
-    Modifies are compared similarly: records both sides modified are
-    compared by their resulting (after) values; a record only one side
-    modified is reported directly, since the other side's current value
-    is whatever it started as.
+    Records are paired by the identity-aware matcher (engine/matching.py),
+    never by position: a key both sides share as a fixed identifier anchors a
+    pair, and generated ids (each version mints its own) pair only through a
+    one-to-one mapping that holds across every record using them. The whole
+    database comparison is one identity scope. fixed names the identifier
+    values known to be the same in both environments (see
+    matching.collect_fixed).
 
-    Records are paired across sides by *normalized* key rather than raw
-    key: a key that's a UUID generated independently by each version's own
-    server (the common case) never matches literally across two separate
-    databases, even for a behaviorally identical record. Normalizing first
-    reuses the same positional placeholder logic already used for HTTP
-    bodies.
+    Polarity reads from base to target:
+      - a record only target inserted -> inserted; only base inserted -> deleted
+      - deletes mirror this, since "only base deleted this record" means the
+        record still exists in target's database
+      - a paired record whose values differ -> modified, with the changed
+        paths (relative to the record) in RecordChange.changed_paths
+      - a record only one side modified -> modified, before/after being that
+        side's change, oriented base to target
     """
-    config = config or NormalizeConfig()
-    dataset_names = sorted(set(base_delta.datasets) | set(target_delta.datasets))
-    result_datasets: dict[str, DatasetDiff] = {}
-    key_fields: dict[str, list[str]] = {}
-
-    for dataset in dataset_names:
+    for dataset in sorted(set(base_delta.datasets) | set(target_delta.datasets)):
         base_key = base_delta.key_fields.get(dataset)
         target_key = target_delta.key_fields.get(dataset)
-        fields = base_key or target_key
         if base_key is not None and target_key is not None and base_key != target_key:
             raise DatastoreObserverError(
                 f"dataset {dataset!r}: key fields differ between deltas "
                 f"(base={base_key}, target={target_key})"
             )
-        if not fields:
+        if not (base_key or target_key):
             raise DatastoreObserverError(f"dataset {dataset!r}: no key fields available to compare deltas")
-
-        key_fields[dataset] = fields
-        result_datasets[dataset] = _compare_dataset_deltas(
-            dataset,
-            fields,
-            base_delta.datasets.get(dataset, DatasetDiff()),
-            target_delta.datasets.get(dataset, DatasetDiff()),
-            config,
-        )
-
-    return DBDiff(datasets=result_datasets, key_fields=key_fields)
-
-
-def _compare_dataset_deltas(
-    dataset: str, key_fields: list[str], base_diff: DatasetDiff, target_diff: DatasetDiff, config: NormalizeConfig
-) -> DatasetDiff:
-    base_normalizer = Normalizer(config)
-    target_normalizer = Normalizer(config)
-
-    inserted: list[dict[str, Any]] = []
-    deleted: list[dict[str, Any]] = []
-    modified: list[RecordChange] = []
-
-    # -- inserts: only base -> deleted finding, only target -> inserted finding,
-    # both with the same normalized key but different normalized values -> modified finding.
-    paired, only_base, only_target = _pair_records_by_normalized_key(
-        base_diff.inserted, target_diff.inserted, key_fields, base_normalizer, target_normalizer
-    )
-    deleted.extend(only_base)
-    inserted.extend(only_target)
-    for base_record, base_normalized, target_record, target_normalized in paired:
-        if base_normalized != target_normalized:
-            modified.append(
-                RecordChange(
-                    key=dict(zip(key_fields, _key_tuple(key_fields, dataset, base_record), strict=True)),
-                    before=base_record,
-                    after=target_record,
-                )
-            )
-
-    # -- deletes: mirrored polarity, since "only base deleted this record" means
-    # target's database still has it.
-    paired, only_base, only_target = _pair_records_by_normalized_key(
-        base_diff.deleted, target_diff.deleted, key_fields, base_normalizer, target_normalizer
-    )
-    inserted.extend(only_base)
-    deleted.extend(only_target)
-    for base_record, base_normalized, target_record, target_normalized in paired:
-        if base_normalized != target_normalized:
-            modified.append(
-                RecordChange(
-                    key=dict(zip(key_fields, _key_tuple(key_fields, dataset, base_record), strict=True)),
-                    before=base_record,
-                    after=target_record,
-                )
-            )
-
-    # -- modifies: both -> compare resulting (after) values, only one side ->
-    # report directly (the other side's current value is whatever it started as).
-    paired_changes, only_base_changes, only_target_changes = _pair_changes_by_normalized_key(
-        base_diff.modified, target_diff.modified, key_fields, base_normalizer, target_normalizer
-    )
-    for change in only_base_changes:
-        modified.append(RecordChange(key=change.key, before=change.after, after=change.before))
-    for change in only_target_changes:
-        modified.append(RecordChange(key=change.key, before=change.before, after=change.after))
-    for base_change, base_after_normalized, target_change, target_after_normalized in paired_changes:
-        if base_after_normalized != target_after_normalized:
-            modified.append(RecordChange(key=base_change.key, before=base_change.after, after=target_change.after))
-
-    def record_sort_key(record: dict[str, Any]) -> tuple[str, ...]:
-        return _key_sort_key(_key_tuple(key_fields, dataset, record))
-
-    def change_sort_key(change: RecordChange) -> tuple[str, ...]:
-        return _key_sort_key(tuple(change.key[field] for field in key_fields))
-
-    return DatasetDiff(
-        inserted=sorted(inserted, key=record_sort_key),
-        deleted=sorted(deleted, key=record_sort_key),
-        modified=sorted(modified, key=change_sort_key),
-    )
-
-
-def _pair_records_by_normalized_key(
-    base_records: list[dict[str, Any]],
-    target_records: list[dict[str, Any]],
-    key_fields: list[str],
-    base_normalizer: Normalizer,
-    target_normalizer: Normalizer,
-) -> tuple[
-    list[tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-]:
-    """Pair records across two sides by normalized key, not raw key.
-
-    Returns (paired, only_base, only_target). Each paired entry carries
-    both raw records plus both normalized records: the caller builds a
-    Finding from the raw data while deciding "changed or not" from the
-    normalized data. Records are consumed in list order, so ties pair up
-    positionally.
-    """
-    target_by_key: dict[tuple[Any, ...], list[tuple[dict[str, Any], dict[str, Any]]]] = {}
-    for record in target_records:
-        normalized, _ = target_normalizer.normalize(record)
-        key = tuple(normalized[field] for field in key_fields)
-        target_by_key.setdefault(key, []).append((record, normalized))
-
-    paired: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]] = []
-    only_base: list[dict[str, Any]] = []
-
-    for record in base_records:
-        normalized, _ = base_normalizer.normalize(record)
-        key = tuple(normalized[field] for field in key_fields)
-        bucket = target_by_key.get(key)
-        if bucket:
-            target_record, target_normalized = bucket.pop(0)
-            paired.append((record, normalized, target_record, target_normalized))
-        else:
-            only_base.append(record)
-
-    only_target = [record for bucket in target_by_key.values() for record, _ in bucket]
-    return paired, only_base, only_target
-
-
-def _pair_changes_by_normalized_key(
-    base_changes: list[RecordChange],
-    target_changes: list[RecordChange],
-    key_fields: list[str],
-    base_normalizer: Normalizer,
-    target_normalizer: Normalizer,
-) -> tuple[
-    list[tuple[RecordChange, dict[str, Any], RecordChange, dict[str, Any]]], list[RecordChange], list[RecordChange]
-]:
-    """Same pairing strategy as _pair_records_by_normalized_key, for RecordChange objects."""
-
-    def normalized_key_and_after(
-        change: RecordChange, normalizer: Normalizer
-    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
-        normalized_key_record, _ = normalizer.normalize(change.key)
-        normalized_after, _ = normalizer.normalize(change.after)
-        key = tuple(normalized_key_record[field] for field in key_fields)
-        return key, normalized_after
-
-    target_by_key: dict[tuple[Any, ...], list[tuple[RecordChange, dict[str, Any]]]] = {}
-    for change in target_changes:
-        key, normalized_after = normalized_key_and_after(change, target_normalizer)
-        target_by_key.setdefault(key, []).append((change, normalized_after))
-
-    paired: list[tuple[RecordChange, dict[str, Any], RecordChange, dict[str, Any]]] = []
-    only_base: list[RecordChange] = []
-
-    for change in base_changes:
-        key, normalized_after = normalized_key_and_after(change, base_normalizer)
-        bucket = target_by_key.get(key)
-        if bucket:
-            target_change, target_after = bucket.pop(0)
-            paired.append((change, normalized_after, target_change, target_after))
-        else:
-            only_base.append(change)
-
-    only_target = [change for bucket in target_by_key.values() for change, _ in bucket]
-    return paired, only_base, only_target
+    diff, _ = match_deltas(base_delta, target_delta, Identity(config, fixed))
+    return diff
 
 
 def _diff_dataset(

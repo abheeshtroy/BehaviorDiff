@@ -29,7 +29,8 @@ from typing import Any, Literal
 import structlog
 from pydantic import BaseModel, Field
 
-from engine.calibration import MeasuredInstability, differs_outside
+from engine.calibration import MeasuredInstability, column_of, differs_outside
+from engine.identity import Noise, excused
 from engine.manifest import DatabaseType, NormalizeConfig
 from engine.normalizer import Normalizer, is_ignored_field
 from engine.observers.http import HttpDiff
@@ -57,6 +58,10 @@ class Finding(BaseModel):
     severity: FindingSeverity
     # Set on database findings only: the concrete engine the records came from.
     database_type: DatabaseType | None = None
+    # The paths that differ, when the surface names them: relative to the
+    # record, the response body, or the outbound call. None on findings that
+    # predate them, and on findings about a whole item (added, removed).
+    changed_paths: list[str] | None = None
 
 
 class NoiseSummary(BaseModel):
@@ -167,31 +172,36 @@ def _compare_http(diff: HttpDiff, config: NormalizeConfig, unstable: set[str]) -
 def _compare_database_modified(
     dataset: str,
     record_change: RecordChange,
-    config: NormalizeConfig,
     database_type: DatabaseType,
-    unstable_columns: set[str],
+    unstable_columns: Noise,
 ) -> tuple[Finding | None, bool]:
-    """The record's finding, or None when it was noise; the flag says measurement suppressed it."""
-    normalized_before = _normalize_independently(record_change.before, config)
-    normalized_after = _normalize_independently(record_change.after, config)
-    if normalized_before == normalized_after:
+    """The record's finding, or None when it was noise; the flag says measurement suppressed it.
+
+    What changed was decided by the matcher (record_change.changed_paths),
+    under the manifest's rules and the identity rules; nothing is re-derived
+    here. A path whose column calibration measured as unstable is set aside,
+    if the change is of a kind calibration observed in that column.
+    """
+    if not record_change.changed_paths:
         return None, False
-    if unstable_columns and not differs_outside(normalized_before, normalized_after, unstable_columns):
+    changed = [str(path) for path in record_change.changes() if not excused(unstable_columns, column_of(path), path)]
+    if not changed:
         return None, True
 
     finding = Finding(
         category="database",
-        summary=f"record modified in {dataset} (key={record_change.key})",
+        summary=f"record modified in {dataset} (key={record_change.key}): {', '.join(changed)}",
         evidence_base=record_change.before,
         evidence_target=record_change.after,
         severity="changed",
         database_type=database_type,
+        changed_paths=changed,
     )
     return finding, False
 
 
 def _compare_database(
-    diff: DBDiff, config: NormalizeConfig, database_type: DatabaseType, instability: MeasuredInstability
+    diff: DBDiff, database_type: DatabaseType, instability: MeasuredInstability
 ) -> tuple[list[Finding], int, int]:
     """Findings, plus how many modifications were suppressed in all and by measurement."""
     findings: list[Finding] = []
@@ -223,7 +233,7 @@ def _compare_database(
             )
         for record_change in dataset_diff.modified:
             finding, by_measurement = _compare_database_modified(
-                dataset, record_change, config, database_type, instability.database_columns(dataset)
+                dataset, record_change, database_type, instability.database_noise(dataset)
             )
             if finding is None:
                 suppressed += 1
@@ -300,7 +310,7 @@ def compare(
         if database_type is None:
             raise ValueError("compare() needs database_type to label findings from database_diff")
         database_findings, suppressed, measured_suppressed = _compare_database(
-            database_diff, normalize_config, database_type, measured
+            database_diff, database_type, measured
         )
         findings.extend(database_findings)
         noise.database_suppressed += suppressed

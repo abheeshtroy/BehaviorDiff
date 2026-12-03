@@ -8,9 +8,11 @@ compare() directly — no live app, database, or proxy is needed.
 
 from __future__ import annotations
 
-from engine.calibration import MeasuredInstability
+from engine.calibration import MeasuredInstability, PathKinds
 from engine.comparator import compare
 from engine.manifest import NormalizeConfig
+from engine.identity import changed
+from engine.observers.datastore import DatasetDiff, DBDiff, RecordChange
 from engine.observers.http import HttpObserver
 from engine.observers.postgres import PostgresObserver, PostgresSnapshot
 from engine.observers.proxy import OutboundCall, ProxyObserver
@@ -173,7 +175,10 @@ def test_wildcard_ignore_pattern_covers_headers() -> None:
 def test_postgres_record_change_produces_finding() -> None:
     before = _snapshot({"orders": [{"id": 1, "status": "pending"}]}, {"orders": ["id"]})
     after = _snapshot({"orders": [{"id": 1, "status": "shipped"}]}, {"orders": ["id"]})
-    postgres_diff = PostgresObserver.diff(before, after)
+    # Only target changed the record: base's delta is empty.
+    postgres_diff = PostgresObserver.compare_deltas(
+        PostgresObserver.diff(before, before), PostgresObserver.diff(before, after), _config()
+    )
 
     result = compare(
         http_diffs=[],
@@ -333,8 +338,15 @@ def test_metadata_is_carried_through_to_result() -> None:
 # -- measured instability (calibration) -------------------------------------------
 
 
-def _measured(http: dict | None = None, database: dict | None = None) -> MeasuredInstability:
-    return MeasuredInstability(runs=3, http=http or {}, database=database or {})
+def _measured(
+    http: dict | None = None, database: dict | None = None, kinds: dict[str, set[str]] | None = None
+) -> MeasuredInstability:
+    """Measured noise; kinds names the kinds of value calibration saw at each unstable path."""
+    kinds = kinds or {}
+    measured = MeasuredInstability(runs=3, http=http or {}, database=database or {})
+    for dataset, columns in (database or {}).items():
+        measured.database_kinds[dataset] = PathKinds(base={c: set(kinds[c]) for c in columns})
+    return measured
 
 
 def test_a_body_difference_only_in_measured_noise_is_suppressed() -> None:
@@ -417,7 +429,7 @@ def test_a_database_modification_only_in_measured_noise_is_suppressed() -> None:
     base_after = _snapshot({"orders": [{"id": 1, "token": "b", "total": 6}]}, {"orders": ["id"]})
     target_after = _snapshot({"orders": [{"id": 1, "token": "c", "total": 6}]}, {"orders": ["id"]})
     db_diff = PostgresObserver.compare_deltas(
-        PostgresObserver.diff(before, base_after), PostgresObserver.diff(before, target_after)
+        PostgresObserver.diff(before, base_after), PostgresObserver.diff(before, target_after), _config()
     )
 
     rules_only = compare(
@@ -426,7 +438,7 @@ def test_a_database_modification_only_in_measured_noise_is_suppressed() -> None:
     )
     measured = compare(
         http_diffs=[], database_diff=db_diff, outbound_diff=None, normalize_config=_config(),
-        database_type="postgres", instability=_measured(database={"orders": {"token"}}),
+        database_type="postgres", instability=_measured(database={"orders": {"token"}}, kinds={"token": {"string"}}),
         **_metadata_kwargs(),
     )
 
@@ -496,3 +508,64 @@ def test_a_rules_only_comparison_reports_one_run_and_nothing_measured() -> None:
 
     assert result.noise_summary.calibration_runs == 1
     assert result.noise_summary.measured_suppressed == 0
+
+
+# -- database findings read the matcher's changed paths ---------------------------
+
+
+def _modified(changed_paths: list[str]) -> DBDiff:
+    before, after = {"id": 1, "token": "a", "total": 5}, {"id": 1, "token": "b", "total": 6}
+    change = RecordChange.of({"id": 1}, before, after, [changed(p, before[p], after[p]) for p in changed_paths])
+    return DBDiff(datasets={"orders": DatasetDiff(modified=[change])}, key_fields={"orders": ["id"]})
+
+
+def test_a_database_modification_names_its_changed_paths() -> None:
+    result = compare(
+        http_diffs=[], database_diff=_modified(["token", "total"]), outbound_diff=None,
+        normalize_config=_config(), database_type="postgres", **_metadata_kwargs(),
+    )
+
+    [finding] = result.findings
+    assert finding.summary == "record modified in orders (key={'id': 1}): token, total"
+    assert finding.changed_paths == ["token", "total"]
+
+
+def test_a_database_modification_partly_in_measured_noise_reports_only_the_rest() -> None:
+    result = compare(
+        http_diffs=[], database_diff=_modified(["token", "total"]), outbound_diff=None,
+        normalize_config=_config(), database_type="postgres",
+        instability=_measured(database={"orders": {"token"}}, kinds={"token": {"string"}}),
+        **_metadata_kwargs(),
+    )
+
+    [finding] = result.findings
+    assert finding.changed_paths == ["total"]
+    assert finding.summary.endswith(": total")
+
+
+def test_a_database_column_measured_as_varying_text_still_reports_a_change_of_kind() -> None:
+    """Calibration only excuses differences of the kind it observed."""
+    change = RecordChange.of(
+        {"id": 1}, {"id": 1, "token": "a"}, {"id": 1, "token": 7}, [changed("token", "a", 7)]
+    )
+    result = compare(
+        http_diffs=[], database_diff=DBDiff(datasets={"orders": DatasetDiff(modified=[change])},
+                                            key_fields={"orders": ["id"]}),
+        outbound_diff=None, normalize_config=_config(), database_type="postgres",
+        instability=_measured(database={"orders": {"token"}}, kinds={"token": {"string"}}),
+        **_metadata_kwargs(),
+    )
+
+    [finding] = result.findings
+    assert finding.changed_paths == ["token"]
+
+
+def test_a_database_modification_with_no_changed_paths_is_no_finding() -> None:
+    result = compare(
+        http_diffs=[], database_diff=_modified([]), outbound_diff=None,
+        normalize_config=_config(), database_type="postgres", **_metadata_kwargs(),
+    )
+
+    assert result.findings == []
+    assert result.noise_summary.database_suppressed == 1
+    assert result.noise_summary.measured_database_suppressed == 0

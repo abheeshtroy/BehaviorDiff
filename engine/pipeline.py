@@ -64,6 +64,7 @@ from ai.workflow_gen import (
 from engine.calibration import CalibrationSamples, MeasuredInstability
 from engine.comparator import compare
 from engine.manifest import Manifest
+from engine.matching import document_identifiers, fixed_from_identifiers
 from engine.observers.http import HttpObservation, HttpObserver
 from engine.observers.datastore import DatastoreObserver, DBDiff, Snapshot
 from engine.observers.mysql import MySQLObserver
@@ -220,6 +221,9 @@ def run_pipeline(
         # sets it aside. N=1 adds no runs at all.
         calibration_runs = manifest.normalize.calibration_runs
         samples: CalibrationSamples | None = None
+        # Every run's observations, calibration runs first and the comparison
+        # run last, for learning which identifiers are fixed.
+        observed_runs: list[_RunObservation] = []
         if calibration_runs > 1 and orchestrator is None:
             yield emit(
                 "calibration_skipped",
@@ -238,7 +242,11 @@ def run_pipeline(
                     f"Calibration run {run} of {calibration_runs}: measuring nondeterminism",
                     {"run": run, "runs": calibration_runs},
                 )
-                samples.add_run(*_observe_once(manifest, handles, db))
+                observation = _observe_once(manifest, handles, db)
+                observed_runs.append(observation)
+                samples.add_run(
+                    observation.base_http, observation.target_http, observation.base_delta, observation.target_delta
+                )
                 handles = orchestrator.reset()
 
         base_db_before = target_db_before = None
@@ -298,7 +306,6 @@ def run_pipeline(
         http_diffs = HttpObserver.diff(base_obs, target_obs)
 
         # Observe the database
-        db_diff = None
         base_delta = target_delta = None
         if db is not None:
             assert manifest.database is not None
@@ -317,7 +324,22 @@ def run_pipeline(
             target_db_after = _settled(db.observer_class(handles.target_database_dsn), db.target_datasets, manifest)
             base_delta = db.observer_class.diff(base_db_before, base_db_after)
             target_delta = db.observer_class.diff(target_db_before, target_db_after)
-            db_diff = db.observer_class.compare_deltas(base_delta, target_delta, config=manifest.normalize)
+        observed_runs.append(_RunObservation(base_obs, target_obs, base_delta, target_delta))
+
+        # The comparison run is fully observed. Everything below needs every run:
+        # which identifiers are fixed (the same in both environments) is learned
+        # from the seed and from what repeats across runs, and calibration
+        # measures over all of them, the comparison run included.
+        fixed = _collect_fixed(manifest, base_db_before, target_db_before, observed_runs)
+        instability: MeasuredInstability | None = None
+        if samples is not None:
+            samples.add_run(base_obs, target_obs, base_delta, target_delta)
+            instability = samples.measure(manifest.normalize, fixed=fixed)
+
+        db_diff = None
+        if db is not None:
+            assert base_delta is not None and target_delta is not None
+            db_diff = db.observer_class.compare_deltas(base_delta, target_delta, manifest.normalize, fixed=fixed)
 
         # Observe outbound calls. One proxy pair per manifest outbound service,
         # paired positionally; compare() takes a single diff, so the per-service
@@ -334,10 +356,7 @@ def run_pipeline(
                 },
             )
 
-        instability: MeasuredInstability | None = None
-        if samples is not None:
-            samples.add_run(base_obs, target_obs, base_delta, target_delta)
-            instability = samples.measure(manifest.normalize)
+        if instability is not None:
             yield emit(
                 "calibration_complete",
                 f"Calibrated over {instability.runs} run(s) per version: "
@@ -472,16 +491,70 @@ def _resolve_datasets(manifest: Manifest, handles: RunHandles) -> _DatabaseObser
     return _DatabaseObservation(observer_class, base_datasets, target_datasets, discovered=True)
 
 
+@dataclass(frozen=True)
+class _RunObservation:
+    """What one run of every workflow observed on each version."""
+
+    base_http: list[HttpObservation]
+    target_http: list[HttpObservation]
+    base_delta: DBDiff | None
+    target_delta: DBDiff | None
+
+    def documents(self, side: str) -> list[Any]:
+        """Each document the run observed on one side, for finding identifiers.
+
+        A document is read with paths relative to itself, the same paths the
+        comparison uses: a response body, and each record of the database delta
+        (a modified record's key, before and after values).
+        """
+        http = self.base_http if side == "base" else self.target_http
+        delta = self.base_delta if side == "base" else self.target_delta
+        documents: list[Any] = [observation.body for observation in http]
+        if delta is not None:
+            for dataset_diff in delta.datasets.values():
+                documents += dataset_diff.inserted + dataset_diff.deleted
+                for change in dataset_diff.modified:
+                    documents += [change.key, change.before, change.after]
+        return documents
+
+
+def _collect_fixed(
+    manifest: Manifest,
+    base_seed: Snapshot | None,
+    target_seed: Snapshot | None,
+    runs: list[_RunObservation],
+) -> frozenset[str]:
+    """The identifier values known to be the same in both environments (see matching.collect_fixed).
+
+    The seed is both versions' before-snapshot of the comparison run; the runs
+    are every calibration run plus the comparison run.
+    """
+    config = manifest.normalize
+
+    def seed_identifiers(seed: Snapshot | None) -> set[str] | None:
+        if seed is None:
+            return None
+        return document_identifiers((record for records in seed.datasets.values() for record in records), config)
+
+    fixed = fixed_from_identifiers(
+        seed_base=seed_identifiers(base_seed),
+        seed_target=seed_identifiers(target_seed),
+        runs_base=[document_identifiers(run.documents("base"), config) for run in runs],
+        runs_target=[document_identifiers(run.documents("target"), config) for run in runs],
+    )
+    log.info("fixed identifiers collected", fixed=len(fixed), runs=len(runs))
+    return frozenset(fixed)
+
+
 def _observe_once(
     manifest: Manifest,
     handles: RunHandles,
     db: _DatabaseObservation | None,
-) -> tuple[list[HttpObservation], list[HttpObservation], DBDiff | None, DBDiff | None]:
+) -> _RunObservation:
     """One silent calibration run: every workflow against both versions, observed.
 
     Observes the same surfaces the comparison run does — HTTP responses and,
-    when db is given, each version's database delta — and returns
-    (base_http, target_http, base_delta, target_delta).
+    when db is given, each version's database delta.
     """
     if db is not None:
         base_before = db.observer_class(handles.base_database_dsn).snapshot(db.base_datasets)
@@ -492,10 +565,10 @@ def _observe_once(
     base_http, target_http = HttpObserver().observe(workflow_results)
 
     if db is None:
-        return base_http, target_http, None, None
+        return _RunObservation(base_http, target_http, None, None)
     base_after = _settled(db.observer_class(handles.base_database_dsn), db.base_datasets, manifest)
     target_after = _settled(db.observer_class(handles.target_database_dsn), db.target_datasets, manifest)
-    return (
+    return _RunObservation(
         base_http,
         target_http,
         db.observer_class.diff(base_before, base_after),
