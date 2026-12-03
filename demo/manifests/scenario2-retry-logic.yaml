@@ -40,5 +40,3 @@ normalize:
     - "*.cart_id"
     - "*.order_id"
     - "*.id"
-  ignore_record_order:
-    - jobs

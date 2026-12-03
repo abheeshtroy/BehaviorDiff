@@ -8,6 +8,8 @@ compare() directly — no live app, database, or proxy is needed.
 
 from __future__ import annotations
 
+from typing import Any
+
 from engine.calibration import MeasuredInstability, PathKinds
 from engine.comparator import compare
 from engine.manifest import NormalizeConfig
@@ -344,8 +346,13 @@ def _measured(
     """Measured noise; kinds names the kinds of value calibration saw at each unstable path."""
     kinds = kinds or {}
     measured = MeasuredInstability(runs=3, http=http or {}, database=database or {})
+    for workflow, steps in (http or {}).items():
+        for step_index, paths in steps.items():
+            measured.http_kinds.setdefault(workflow, {})[step_index] = PathKinds(
+                base={p: set(kinds.get(p, ())) for p in paths}
+            )
     for dataset, columns in (database or {}).items():
-        measured.database_kinds[dataset] = PathKinds(base={c: set(kinds[c]) for c in columns})
+        measured.database_kinds[dataset] = PathKinds(base={c: set(kinds.get(c, ())) for c in columns})
     return measured
 
 
@@ -359,7 +366,7 @@ def test_a_body_difference_only_in_measured_noise_is_suppressed() -> None:
         database_diff=None,
         outbound_diff=None,
         normalize_config=_config(),
-        instability=_measured(http={"wf": {0: {"body.nonce"}}}),
+        instability=_measured(http={"wf": {0: {"body.nonce"}}}, kinds={"body.nonce": {"int"}}),
         **_metadata_kwargs(),
     )
 
@@ -377,12 +384,13 @@ def test_a_stable_difference_beside_measured_noise_is_still_a_finding() -> None:
         database_diff=None,
         outbound_diff=None,
         normalize_config=_config(),
-        instability=_measured(http={"wf": {0: {"body.nonce"}}}),
+        instability=_measured(http={"wf": {0: {"body.nonce"}}}, kinds={"body.nonce": {"int"}}),
         **_metadata_kwargs(),
     )
 
     [finding] = result.findings
-    assert finding.summary == "GET /x: body changed"
+    assert finding.summary == "GET /x: body changed: total"
+    assert finding.changed_paths == ["total"]
     # Evidence stays raw: the noise is set aside for the decision, not removed.
     assert finding.evidence_target["body"] == {"total": 11, "nonce": 2}
 
@@ -397,7 +405,7 @@ def test_measured_noise_in_another_step_does_not_suppress_this_one() -> None:
         database_diff=None,
         outbound_diff=None,
         normalize_config=_config(),
-        instability=_measured(http={"wf": {1: {"body.nonce"}}}),
+        instability=_measured(http={"wf": {1: {"body.nonce"}}}, kinds={"body.nonce": {"int"}}),
         **_metadata_kwargs(),
     )
 
@@ -416,12 +424,14 @@ def test_an_unstable_status_and_header_are_dropped_from_the_finding() -> None:
         database_diff=None,
         outbound_diff=None,
         normalize_config=_config(),
-        instability=_measured(http={"wf": {0: {"status", "headers.x-trace"}}}),
+        instability=_measured(
+            http={"wf": {0: {"status", "headers.x-trace"}}}, kinds={"status": {"int"}, "headers.x-trace": {"string"}}
+        ),
         **_metadata_kwargs(),
     )
 
     [finding] = result.findings
-    assert finding.summary == "GET /x: body changed"
+    assert finding.summary == "GET /x: body changed: a"
 
 
 def test_a_database_modification_only_in_measured_noise_is_suppressed() -> None:
@@ -457,6 +467,43 @@ def test_an_empty_measurement_is_the_rules_only_comparison() -> None:
     assert compare(**kwargs, instability=_measured()).findings == compare(**kwargs).findings
 
 
+def test_a_body_measured_as_varying_text_still_reports_turning_into_an_object() -> None:
+    """bench03's shape: calibration saw the body vary as text, never switch from an object."""
+    workflow_result = _workflow_result(
+        "wf", base=_capture(body={"order_id": "o1", "total": "10.0"}), target=_capture(body="order_id=o2 total=10.0")
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(workflow_result),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(),
+        instability=_measured(http={"wf": {0: {"body"}}}, kinds={"body": {"string"}}),
+        **_metadata_kwargs(),
+    )
+
+    [finding] = result.findings
+    assert "body changed: (body)" in finding.summary
+
+
+def test_an_unstable_header_that_disappears_is_still_reported() -> None:
+    workflow_result = _workflow_result(
+        "wf", base=_capture(headers={"x-trace": "1"}), target=_capture(headers={})
+    )
+
+    result = compare(
+        http_diffs=_http_diffs(workflow_result),
+        database_diff=None,
+        outbound_diff=None,
+        normalize_config=_config(),
+        instability=_measured(http={"wf": {0: {"headers.x-trace"}}}, kinds={"headers.x-trace": {"string"}}),
+        **_metadata_kwargs(),
+    )
+
+    [finding] = result.findings
+    assert finding.summary.endswith("headers changed: x-trace")
+
+
 def test_noise_summary_tells_measured_from_rule_suppression() -> None:
     rule_noise = _workflow_result(
         "wf-rule", base=_capture(body={"created_at": "t1"}), target=_capture(body={"created_at": "t2"})
@@ -470,7 +517,7 @@ def test_noise_summary_tells_measured_from_rule_suppression() -> None:
         database_diff=None,
         outbound_diff=None,
         normalize_config=_config(ignore_fields=["*.created_at"]),
-        instability=_measured(http={"wf-measured": {0: {"body.nonce"}}}),
+        instability=_measured(http={"wf-measured": {0: {"body.nonce"}}}, kinds={"body.nonce": {"int"}}),
         **_metadata_kwargs(),
     )
 
@@ -569,3 +616,52 @@ def test_a_database_modification_with_no_changed_paths_is_no_finding() -> None:
     assert result.findings == []
     assert result.noise_summary.database_suppressed == 1
     assert result.noise_summary.measured_database_suppressed == 0
+
+
+# -- http bodies under the identity rules -------------------------------------------
+
+
+def _body_finding(base: Any, target: Any, **kwargs: Any) -> list:
+    workflow_result = _workflow_result("wf", base=_capture(body=base), target=_capture(body=target))
+    return compare(
+        http_diffs=_http_diffs(workflow_result), database_diff=None, outbound_diff=None,
+        normalize_config=kwargs.pop("config", _config()), **_metadata_kwargs(), **kwargs,
+    ).findings
+
+
+def test_body_paths_are_summarized_in_star_form_once() -> None:
+    [finding] = _body_finding({"items": [{"price": 1}, {"price": 2}], "total": 3},
+                              {"items": [{"price": 5}, {"price": 6}], "total": 4})
+
+    assert finding.summary == "GET /x: body changed: items[*].price, total"
+    assert finding.changed_paths == ["items[0].price", "items[1].price", "total"]
+
+
+def test_a_reordered_list_with_the_same_contents_is_reported_as_list_order() -> None:
+    [finding] = _body_finding({"orders": [{"sku": "a"}, {"sku": "b"}]}, {"orders": [{"sku": "b"}, {"sku": "a"}]})
+
+    assert finding.summary == "GET /x: body changed: list order (orders)"
+
+
+def test_a_declared_unordered_list_is_matched_as_a_bag() -> None:
+    config = NormalizeConfig(unordered_lists=["orders"])
+
+    assert _body_finding({"orders": [{"sku": "a"}, {"sku": "b"}]}, {"orders": [{"sku": "b"}, {"sku": "a"}]},
+                         config=config) == []
+    [finding] = _body_finding({"orders": [{"sku": "a"}, {"sku": "b"}]}, {"orders": [{"sku": "b"}, {"sku": "c"}]},
+                              config=config)
+    assert finding.summary == "GET /x: body changed: orders[*].sku"
+
+
+def test_measured_unordered_lists_reach_the_comparison() -> None:
+    measured = MeasuredInstability(runs=3, http_unordered={"wf": {0: {"orders"}}})
+
+    assert _body_finding({"orders": [1, 2]}, {"orders": [2, 1]}, instability=measured) == []
+
+
+def test_fixed_identifiers_compare_exactly_and_generated_ones_bind() -> None:
+    p1, p2 = "11111111-0000-4000-8000-000000000001", "22222222-0000-4000-8000-000000000002"
+
+    assert _body_finding({"product_id": p1}, {"product_id": p2}) == []
+    [finding] = _body_finding({"product_id": p1}, {"product_id": p2}, fixed={p1, p2})
+    assert finding.changed_paths == ["product_id"]

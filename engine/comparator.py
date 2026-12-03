@@ -24,15 +24,18 @@ in the same structural position still compare equal.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
 import structlog
 from pydantic import BaseModel, Field
 
-from engine.calibration import MeasuredInstability, column_of, differs_outside
-from engine.identity import Noise, excused
+from engine.bodies import body_diff
+from engine.calibration import MeasuredInstability, body_path, column_of
+from engine.identity import _ABSENT, Identity, Noise, Overlay, excused
+from engine.identity import changed as changed_value
 from engine.manifest import DatabaseType, NormalizeConfig
-from engine.normalizer import Normalizer, is_ignored_field
+from engine.matching import star
+from engine.normalizer import is_ignored_field
 from engine.observers.http import HttpDiff
 from engine.observers.datastore import DBDiff, RecordChange
 from engine.observers.proxy import OutboundCall, OutboundCallDiff
@@ -109,22 +112,41 @@ class ComparisonResult(BaseModel):
     metadata: ComparisonMetadata
 
 
-def _normalize_independently(value: Any, config: NormalizeConfig) -> Any:
-    """Normalize one value with a fresh Normalizer.
+def describe_body_paths(paths: list[str]) -> str:
+    """Changed body paths for a summary: star form, each once, list reorders said plainly.
 
-    Using a fresh instance (rather than sharing one across base/target)
-    keeps UUID placeholders positional per side instead of tracking literal
-    values across sides — see module docstring.
+    "items[0].price", "items[2].price", "total" -> "items[*].price, total";
+    "orders[order]" -> "list order (orders)".
     """
-    normalized, _ = Normalizer(config).normalize(value)
-    return normalized
+    described: list[str] = []
+    for path in paths:
+        form = star(path)
+        if form.endswith("[order]"):
+            form = f"list order ({form[: -len('[order]')] or 'body'})"
+        elif not form:
+            form = "(body)"
+        if form not in described:
+            described.append(form)
+    return ", ".join(described)
 
 
-def _compare_http(diff: HttpDiff, config: NormalizeConfig, unstable: set[str]) -> tuple[Finding | None, bool]:
-    """The step's finding, or None when it was noise; the flag says measurement suppressed it."""
-    normalized_base_body = _normalize_independently(diff.base.body, config)
-    normalized_target_body = _normalize_independently(diff.target.body, config)
-    body_changed = normalized_base_body != normalized_target_body
+def _compare_http(
+    diff: HttpDiff,
+    config: NormalizeConfig,
+    fixed: Iterable[str],
+    unstable: Noise,
+    unordered: set[str],
+) -> tuple[Finding | None, bool]:
+    """The step's finding, or None when it was noise; the flag says measurement suppressed it.
+
+    The body is compared path by path under the identity rules
+    (engine/bodies.py): each step's body is its own identity scope, generated
+    ids must map one-to-one, fixed ids compare exactly, values compare
+    type-strictly, and lists calibration measured (or the manifest declares)
+    as unordered are matched as a bag.
+    """
+    identity = Identity(config, fixed)
+    changed = body_diff(diff.base.body, diff.target.body, identity, Overlay(identity), set(unordered))
 
     # A header is a field like any other, so the manifest's ignore rules apply
     # to it under the path "headers.<name>". Without this, a volatile header
@@ -136,24 +158,30 @@ def _compare_http(diff: HttpDiff, config: NormalizeConfig, unstable: set[str]) -
     ]
 
     status_changed = diff.status_changed
-    if not (status_changed or body_changed or changed_headers):
+    if not (status_changed or changed or changed_headers):
         return None, False
 
-    # Measured noise: whatever varied across identical runs of this step.
+    # Measured noise: whatever varied across identical runs of this step, as
+    # long as the change is of a kind calibration observed there.
     if unstable:
-        status_changed = status_changed and "status" not in unstable
-        changed_headers = [name for name in changed_headers if f"headers.{name}" not in unstable]
-        body_changed = body_changed and differs_outside(
-            normalized_base_body, normalized_target_body, unstable, prefix="body"
+        status_changed = status_changed and not excused(
+            unstable, "status", changed_value("status", diff.base.status_code, diff.target.status_code)
         )
-        if not (status_changed or body_changed or changed_headers):
+        changed_headers = [
+            name for name in changed_headers
+            if not excused(unstable, f"headers.{name}", changed_value(
+                f"headers.{name}", diff.base.headers.get(name, _ABSENT), diff.target.headers.get(name, _ABSENT)
+            ))
+        ]
+        changed = [path for path in changed if not excused(unstable, body_path(star(path)), path)]
+        if not (status_changed or changed or changed_headers):
             return None, True
 
     parts: list[str] = []
     if status_changed:
         parts.append(f"status {diff.base.status_code} -> {diff.target.status_code}")
-    if body_changed:
-        parts.append("body changed")
+    if changed:
+        parts.append(f"body changed: {describe_body_paths(changed)}")
     if changed_headers:
         parts.append(f"headers changed: {', '.join(changed_headers)}")
 
@@ -165,6 +193,7 @@ def _compare_http(diff: HttpDiff, config: NormalizeConfig, unstable: set[str]) -
         evidence_base=diff.base.model_dump(),
         evidence_target=diff.target.model_dump(),
         severity="changed",
+        changed_paths=changed or None,
     )
     return finding, False
 
@@ -282,6 +311,7 @@ def compare(
     duration_seconds: float,
     database_type: DatabaseType | None = None,
     instability: MeasuredInstability | None = None,
+    fixed: Iterable[str] = frozenset(),
 ) -> ComparisonResult:
     """Combine every observer's diff output into one ComparisonResult.
 
@@ -291,6 +321,10 @@ def compare(
 
     instability is what calibration measured; None (or an empty measurement)
     leaves the comparison to the manifest's rules alone.
+
+    fixed names the identifier values known to be the same in both
+    environments (matching.collect_fixed); every other identifier is treated
+    as generated by its own version.
     """
     findings: list[Finding] = []
     measured = instability or MeasuredInstability()
@@ -298,7 +332,11 @@ def compare(
 
     for http_diff in http_diffs:
         finding, by_measurement = _compare_http(
-            http_diff, normalize_config, measured.http_paths(http_diff.workflow, http_diff.step_index)
+            http_diff,
+            normalize_config,
+            fixed,
+            measured.http_noise(http_diff.workflow, http_diff.step_index),
+            measured.http_unordered_paths(http_diff.workflow, http_diff.step_index),
         )
         if finding is None:
             noise.http_suppressed += 1

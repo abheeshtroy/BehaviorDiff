@@ -409,3 +409,28 @@ class TestPathAnchoring:
 
         assert manifest.source_path is None
         assert "source_path" not in manifest.model_dump()
+
+
+def test_unordered_lists_default_to_none_and_can_be_declared() -> None:
+    from engine.manifest import NormalizeConfig
+
+    assert NormalizeConfig().unordered_lists == []
+    assert NormalizeConfig(unordered_lists=["orders", "data.items[*].tags"]).unordered_lists == [
+        "orders",
+        "data.items[*].tags",
+    ]
+
+
+def test_ignore_record_order_still_loads_but_warns_that_it_does_nothing() -> None:
+    from structlog.testing import capture_logs
+
+    from engine.manifest import NormalizeConfig
+
+    with capture_logs() as logs:
+        config = NormalizeConfig(ignore_record_order=["orders"])
+
+    assert config.ignore_record_order == ["orders"]
+    assert any("ignore_record_order is deprecated" in entry["event"] for entry in logs)
+    with capture_logs() as quiet:
+        NormalizeConfig()
+    assert not quiet

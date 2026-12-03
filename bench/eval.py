@@ -280,7 +280,7 @@ def finding_shapes(finding: Finding) -> set[str]:
     the rest) is the summary it composed. So the summary is what is read here,
     in the form comparator._compare_http writes it:
 
-        "<METHOD> <path>: status 404 -> 200; body changed; headers changed: x"
+        "<METHOD> <path>: status 404 -> 200; body changed: total; headers changed: x"
 
     A finding whose summary yields nothing recognizable is given the shape
     "unrecognized", which matches no expected entry and so shows up as a false
@@ -304,7 +304,7 @@ def finding_shapes(finding: Finding) -> set[str]:
     for part in (piece.strip() for piece in detail.split(";")):
         if part.startswith("status "):
             shapes.add("status_change")
-        elif part == "body changed":
+        elif part.startswith("body changed"):
             shapes.add("body_change")
         elif part.startswith("headers changed"):
             shapes.add("header_change")

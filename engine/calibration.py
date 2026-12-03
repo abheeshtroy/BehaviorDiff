@@ -16,7 +16,10 @@ Instability is scoped as narrowly as it was measured:
 
   - HTTP, per (workflow, step_index). Each run of a step is observed as
     {"status": ..., "headers": {...}, "body": ...}, so unstable paths read
-    "status", "headers.date", "body.items[0].price".
+    "status", "headers.date", "body.items[*].price". The body is measured under
+    the identity rules (engine/bodies.py), which also find the response lists
+    whose order varies while their contents don't: those are compared as
+    unordered.
   - Database, per dataset. Each later run's delta is matched against run 1's
     with the same identity-aware matcher the comparison uses
     (observers/datastore.match_deltas), so record order and freshly generated
@@ -37,8 +40,8 @@ import structlog
 from pydantic import BaseModel, Field
 
 from engine.manifest import NormalizeConfig
-from engine.identity import Identity, Noise, kind_of, record_kinds
-from engine.normalizer import detect_instability
+from engine.bodies import calibrate
+from engine.identity import Identity, Noise, Overlay, diff_paths, kind_of, record_kinds
 from engine.observers.datastore import DBDiff, match_deltas
 from engine.observers.http import HttpObservation
 
@@ -63,8 +66,15 @@ class MeasuredInstability(BaseModel):
     # Total runs per version the measurement came from, the comparison run included.
     runs: int = 1
     # workflow name -> step index -> unstable paths in the step's
-    # {"status", "headers", "body"} observation.
+    # {"status", "headers", "body"} observation. Body paths are in star form:
+    # "body.items[*].price".
     http: dict[str, dict[int, set[str]]] = Field(default_factory=dict)
+    # workflow name -> step index -> body lists (body-relative, star form)
+    # whose order varied across identical runs while their contents did not.
+    http_unordered: dict[str, dict[int, set[str]]] = Field(default_factory=dict)
+    # workflow name -> step index -> per version, path -> kinds of value seen
+    # where it varied. Calibration only excuses differences of the kind it observed.
+    http_kinds: dict[str, dict[int, PathKinds]] = Field(default_factory=dict)
     # dataset -> unstable column paths.
     database: dict[str, set[str]] = Field(default_factory=dict)
     # dataset -> per version, column -> kinds of value seen where it varied.
@@ -73,6 +83,13 @@ class MeasuredInstability(BaseModel):
 
     def http_paths(self, workflow: str, step_index: int) -> set[str]:
         return self.http.get(workflow, {}).get(step_index, set())
+
+    def http_noise(self, workflow: str, step_index: int) -> Noise:
+        kinds = self.http_kinds.get(workflow, {}).get(step_index, PathKinds())
+        return Noise(self.http_paths(workflow, step_index), [kinds.base, kinds.target])
+
+    def http_unordered_paths(self, workflow: str, step_index: int) -> set[str]:
+        return self.http_unordered.get(workflow, {}).get(step_index, set())
 
     def database_columns(self, dataset: str) -> set[str]:
         return self.database.get(dataset, set())
@@ -87,9 +104,36 @@ class MeasuredInstability(BaseModel):
         return http + sum(len(columns) for columns in self.database.values())
 
 
-def http_sample(observation: HttpObservation) -> dict[str, Any]:
-    """One step's response as calibration sees it: the surface the comparator diffs."""
-    return {"status": observation.status_code, "headers": observation.headers, "body": observation.body}
+def body_path(path: str) -> str:
+    """A body-relative path in the step's observation space: "total" -> "body.total"."""
+    if not path:
+        return "body"
+    return f"body{path}" if path.startswith("[") else f"body.{path}"
+
+
+def _envelope(observation: HttpObservation) -> dict[str, Any]:
+    return {"status": observation.status_code, "headers": observation.headers}
+
+
+def measure_step(
+    observations: list[HttpObservation], config: NormalizeConfig, fixed: Iterable[str] = frozenset()
+) -> tuple[Noise, set[str]]:
+    """(unstable paths, unordered body lists) for one HTTP step, from repeated runs of one version.
+
+    The body is measured by bodies.calibrate, under the identity rules, so
+    list order and freshly generated ids never make a field look unstable;
+    its unstable paths come back in star form with the "body" prefix. Status
+    and headers vary or they don't: "status", "headers.<name>". The unstable
+    paths are a Noise carrying the kinds of value seen at each.
+    """
+    body_unstable, unordered = calibrate([o.body for o in observations], config, fixed)
+    kinds = {body_path(p): seen for v in body_unstable.versions for p, seen in v.items()}
+    first = _envelope(observations[0])
+    for later in observations[1:]:
+        i = Identity(config, fixed)
+        for p in diff_paths(first, _envelope(later), i, Overlay(i)):
+            record_kinds(kinds, p, p)
+    return Noise(kinds, [kinds]), unordered
 
 
 def column_of(path: str) -> str:
@@ -172,9 +216,14 @@ class CalibrationSamples:
                         f"calibration: {label} step {workflow}[{step_index}] was observed in "
                         f"{len(runs)} of {self.runs} runs; every run must execute the same steps"
                     )
-                unstable = detect_instability(runs, config)
+                unstable, unordered = measure_step(runs, config, fixed)
                 if unstable:
                     measured.http.setdefault(workflow, {}).setdefault(step_index, set()).update(unstable)
+                    measured.http_kinds.setdefault(workflow, {}).setdefault(step_index, PathKinds()).add(
+                        label, unstable.versions[0]
+                    )
+                if unordered:
+                    measured.http_unordered.setdefault(workflow, {}).setdefault(step_index, set()).update(unordered)
 
             deltas = self._database[label]
             if not deltas:
@@ -194,69 +243,9 @@ class CalibrationSamples:
         return measured
 
 
-def _group_http(runs: list[list[HttpObservation]]) -> dict[tuple[str, int], list[dict[str, Any]]]:
-    grouped: dict[tuple[str, int], list[dict[str, Any]]] = {}
+def _group_http(runs: list[list[HttpObservation]]) -> dict[tuple[str, int], list[HttpObservation]]:
+    grouped: dict[tuple[str, int], list[HttpObservation]] = {}
     for observations in runs:
         for observation in observations:
-            grouped.setdefault((observation.workflow, observation.step_index), []).append(
-                http_sample(observation)
-            )
+            grouped.setdefault((observation.workflow, observation.step_index), []).append(observation)
     return grouped
-
-
-def _leaves(value: Any, path: str, out: dict[str, Any]) -> None:
-    """Flatten to leaf paths, the way detect_instability names them.
-
-    Unlike the normalizer's flattening, an empty container is kept as a leaf
-    of its own, so {} vs [] vs a missing key still compare unequal.
-    """
-    if isinstance(value, dict) and value:
-        for key, child in value.items():
-            _leaves(child, f"{path}.{key}" if path else str(key), out)
-    elif isinstance(value, list) and value:
-        for index, child in enumerate(value):
-            _leaves(child, f"{path}[{index}]", out)
-    else:
-        out[path] = value
-
-
-def _with_ancestors(paths: set[str]) -> set[str]:
-    """Each path plus every container path above it.
-
-    detect_instability reports leaves. A container that was empty in one run
-    and populated in another shows up as unstable leaves beneath it, so the
-    container's own (empty) leaf must count as unstable too.
-    """
-    covered: set[str] = set()
-    for path in paths:
-        covered.add(path)
-        for index, char in enumerate(path):
-            if char in ".[" and index > 0:
-                covered.add(path[:index])
-    return covered
-
-
-def differs_outside(base: Any, target: Any, unstable: set[str], prefix: str = "") -> bool:
-    """True when base and target still differ once every unstable path is set aside.
-
-    Both values should already be normalized by the manifest's rules. prefix
-    names the values' own path in the space the unstable paths were measured
-    in ("body" for an HTTP body, "" for a database record).
-    """
-    covered = _with_ancestors(unstable)
-    if unstable and (prefix == "" or any(path.startswith((f"{prefix}.", f"{prefix}[")) for path in unstable)):
-        # The values themselves, when empty, sit above every unstable leaf.
-        covered.add(prefix)
-    base_leaves: dict[str, Any] = {}
-    target_leaves: dict[str, Any] = {}
-    _leaves(base, prefix, base_leaves)
-    _leaves(target, prefix, target_leaves)
-    for path in base_leaves.keys() | target_leaves.keys():
-        if path in covered:
-            continue
-        if base_leaves.get(path, _ABSENT) != target_leaves.get(path, _ABSENT):
-            return True
-    return False
-
-
-_ABSENT = object()

@@ -19,7 +19,7 @@ def engine_says_same(base, target):
     diff = compare_deltas(b, t, CFG, fixed=FIX)                     # PORT: fixed=FIX (the seeded ids)
     return compare(http_diffs=[], database_diff=diff, outbound_diff=None, normalize_config=CFG,
                    total_workflows=1, total_steps=1, duration_seconds=0,
-                   database_type="postgres").findings == []       # PORT: fixed ids
+                   database_type="postgres", fixed=FIX).findings == []  # PORT: fixed ids
 
 
 @settings(suppress_health_check=list(HealthCheck), database=None)

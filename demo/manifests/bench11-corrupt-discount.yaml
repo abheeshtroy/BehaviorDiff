@@ -42,5 +42,3 @@ normalize:
     - "*.order_id"
     - "*.id"
   numeric_tolerance: 0.001
-  ignore_record_order:
-    - carts

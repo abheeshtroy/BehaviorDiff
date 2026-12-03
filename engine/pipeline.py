@@ -386,6 +386,7 @@ def run_pipeline(
             total_steps=total_steps,
             duration_seconds=round(duration, 2),
             instability=instability,
+            fixed=fixed,
         )
 
         # AI layer: intent extraction + finding classification. Advisory only —

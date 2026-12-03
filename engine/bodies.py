@@ -11,7 +11,9 @@ sort-order regression is still reported. When an ordered list's contents are
 identical and only the order differs, the one changed path is
 "<list>[order]": the order changed, never invented field changes.
 
-Paths for elements of an unordered list use [*]: "orders[*].total".
+Paths for elements of an unordered list use [*]: "orders[*].total". A list
+the manifest names in normalize.unordered_lists (a star-form, body-relative
+pattern) is always matched as a bag.
 
 Every changed path carries the kinds of value on each side (ChangedPath), and
 calibration records, per version, the kinds it saw at each unstable path
@@ -39,6 +41,7 @@ from engine.identity import (
 )
 from engine.manifest import NormalizeConfig
 from engine.matching import Item, changed_paths, match_items, star
+from engine.normalizer import _matches_any
 
 
 def body_diff(b: Any, t: Any, i: Identity, ov: Overlay, unordered: set[str], path: str = "") -> list[str]:
@@ -59,7 +62,7 @@ def _walk(b: Any, t: Any, path: str, i: Identity, ov: Overlay, unordered: set[st
             _walk(b[key], t[key], child, i, ov, unordered, out)
         return
     if isinstance(b, list) and isinstance(t, list):
-        if star(path) in unordered:
+        if _unordered(path, i, unordered):
             out += _bag(b, t, path, i, ov)
             return
         aligned: list[str] = []
@@ -89,6 +92,12 @@ def _walk(b: Any, t: Any, path: str, i: Identity, ov: Overlay, unordered: set[st
         return
     if gb or gt or not same_value(i.leaf(b), i.leaf(t)):
         out.append(changed(path, b, t))
+
+
+def _unordered(path: str, i: Identity, unordered: set[str]) -> bool:
+    """A list is matched as a bag when calibration measured it unordered or the manifest declares it."""
+    form = star(path)
+    return form in unordered or (bool(form) and _matches_any(form, i.config.unordered_lists))
 
 
 def _clone(i: Identity) -> Identity:
