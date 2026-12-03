@@ -77,7 +77,9 @@ def _walk(b: Any, t: Any, path: str, i: Identity, ov: Overlay, unordered: set[st
             # Same contents in a different order: say exactly that, never invent field changes.
             ov.commit()
             probe = _clone(i)
-            if not _bag(b, t, path, probe, Overlay(probe)):
+            bagged = _bag(b, t, path, probe, Overlay(probe))
+            i.exhausted = i.exhausted or probe.exhausted
+            if not bagged:
                 _adopt(i, probe)
                 out.append(changed(f"{path}[order]", b, t))
                 return
@@ -124,6 +126,7 @@ def _bag(b: list, t: list, path: str, i: Identity, ov: Overlay) -> list[str]:
     if all(isinstance(x, dict) for x in b + t):
         ov.commit()  # the matcher works on committed bindings
         m = match_items(element_items(b), element_items(t), i)
+        i.exhausted = i.exhausted or m.exhausted
         out = [relabel(p, f"{elem}.{p}") for x, y in m.pairs for p in changed_paths(x, y, i)]
         out += [changed(elem, x.payload, _ABSENT) for x in m.left_b]
         out += [changed(elem, _ABSENT, y.payload) for y in m.left_t]
@@ -162,38 +165,45 @@ def _unmatched_scalars(b: list, t: list, elem: str, i: Identity) -> ChangedPath:
 
 
 def calibrate(
-    runs: list[Any], config: NormalizeConfig, fixed: Iterable[str] = ()
+    runs: list[Any], config: NormalizeConfig, fixed: Iterable[str] = (), *, flags: dict[str, bool] | None = None
 ) -> tuple[Noise, set[str]]:
     """(unstable paths, unordered list paths) for one HTTP step, from repeated runs of one version.
 
     The unstable paths (star form) are a Noise carrying the kinds this
     version showed at each of them, in the runs where they differed.
+    flags["exhausted"] is set when a match gave up its bounded search.
     """
+    flags = {} if flags is None else flags
     unordered: set[str] = set()
     for later in runs[1:]:
-        _detect(runs[0], later, "", config, fixed, unordered)
+        _detect(runs[0], later, "", config, fixed, unordered, flags)
     kinds: dict[str, set[str]] = {}
     for later in runs[1:]:
         i = Identity(config, fixed)
         for p in body_diff(runs[0], later, i, Overlay(i), unordered):
             record_kinds(kinds, star(p), p)
+        flags["exhausted"] = flags.get("exhausted", False) or i.exhausted
     return Noise(kinds, [kinds]), unordered
 
 
-def _detect(b: Any, t: Any, path: str, config: NormalizeConfig, fixed: Iterable[str], unordered: set[str]) -> None:
+def _detect(
+    b: Any, t: Any, path: str, config: NormalizeConfig, fixed: Iterable[str], unordered: set[str],
+    flags: dict[str, bool],
+) -> None:
     if isinstance(b, dict) and isinstance(t, dict):
         for key in set(b) & set(t):
-            _detect(b[key], t[key], f"{path}.{key}" if path else str(key), config, fixed, unordered)
+            _detect(b[key], t[key], f"{path}.{key}" if path else str(key), config, fixed, unordered, flags)
     elif isinstance(b, list) and isinstance(t, list):
         if star(path) not in unordered:
             i1, i2 = Identity(config, fixed), Identity(config, fixed)
             aligned = body_diff(b, t, i1, Overlay(i1), unordered, path)
             bagged = body_diff(b, t, i2, Overlay(i2), unordered | {star(path)}, path)
+            flags["exhausted"] = flags.get("exhausted", False) or i1.exhausted or i2.exhausted
             if aligned and not bagged:
                 unordered.add(star(path))
         if len(b) == len(t):
             for n, (x, y) in enumerate(zip(b, t)):
-                _detect(x, y, f"{path}[{n}]", config, fixed, unordered)
+                _detect(x, y, f"{path}[{n}]", config, fixed, unordered, flags)
 
 
 def compare_step(

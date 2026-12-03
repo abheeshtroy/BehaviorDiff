@@ -683,3 +683,71 @@ def test_a_call_made_differently_is_one_changed_outbound_finding() -> None:
     assert finding.changed_paths == ["body.amount"]
     assert finding.evidence_base["body"] == {"amount": 10}
     assert finding.evidence_target["body"] == {"amount": 0}
+
+
+# -- notices ------------------------------------------------------------------------
+
+
+def _notices(**kwargs: Any) -> list[str]:
+    return compare(http_diffs=[], normalize_config=_config(), **_metadata_kwargs(), **kwargs).notices
+
+
+def test_without_calibration_or_a_database_identities_are_unclassified() -> None:
+    assert _notices(database_diff=None, outbound_diff=None) == ["identity_unclassified"]
+    assert _notices(database_diff=None, outbound_diff=None, instability=MeasuredInstability(runs=1)) == [
+        "identity_unclassified"
+    ]
+
+
+def test_calibration_or_a_database_classifies_identities() -> None:
+    assert _notices(database_diff=None, outbound_diff=None, instability=MeasuredInstability(runs=3)) == []
+    empty = DBDiff(datasets={})
+    assert _notices(database_diff=empty, database_type="postgres", outbound_diff=None) == []
+
+
+def test_matching_that_gave_up_anywhere_is_inconclusive() -> None:
+    measured = MeasuredInstability(runs=3)
+    gave_up_db = DBDiff(datasets={}, matching_exhausted=True)
+    gave_up_calls = ProxyObserver.diff([], [], _config(), service="payments")
+    gave_up_calls.matching_exhausted = True
+
+    assert _notices(database_diff=gave_up_db, database_type="postgres", outbound_diff=None,
+                    instability=measured) == ["matching_inconclusive"]
+    assert _notices(database_diff=None, outbound_diff=gave_up_calls, instability=measured) == ["matching_inconclusive"]
+    assert _notices(database_diff=None, outbound_diff=None,
+                    instability=MeasuredInstability(runs=3, matching_exhausted=True)) == ["matching_inconclusive"]
+
+
+def test_compare_deltas_reports_a_match_that_gave_up(monkeypatch: Any) -> None:
+    from engine.observers import datastore
+
+    real = datastore.match_items
+
+    def giving_up(*args: Any) -> Any:
+        match = real(*args)
+        match.exhausted = True
+        return match
+
+    monkeypatch.setattr(datastore, "match_items", giving_up)
+    delta = DBDiff(datasets={"orders": DatasetDiff(inserted=[{"id": 1}])}, key_fields={"orders": ["id"]})
+
+    assert PostgresObserver.compare_deltas(delta, delta, _config()).matching_exhausted
+
+
+def test_a_body_list_match_that_gave_up_is_inconclusive(monkeypatch: Any) -> None:
+    from engine import bodies
+
+    real = bodies.match_items
+
+    def giving_up(*args: Any) -> Any:
+        match = real(*args)
+        match.exhausted = True
+        return match
+
+    monkeypatch.setattr(bodies, "match_items", giving_up)
+    workflow_result = _workflow_result("wf", base=_capture(body=[{"a": 1}, {"a": 2}]), target=_capture(body=[{"a": 2}, {"a": 1}]))
+
+    result = compare(http_diffs=_http_diffs(workflow_result), database_diff=None, outbound_diff=None,
+                     normalize_config=_config(), instability=MeasuredInstability(runs=3), **_metadata_kwargs())
+
+    assert result.notices == ["matching_inconclusive"]

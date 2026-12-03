@@ -9,6 +9,16 @@ starts or reads a database. You never change the diffing:
 `engine/observers/datastore.py` owns `diff` and `compare_deltas`, and they work
 on snapshots without knowing which engine produced them.
 
+`compare_deltas` pairs records through the identity-aware matcher
+(`engine/matching.py`; see `docs/design/identity-matching.md`), never by
+position. Your observer's key fields matter to it: a key whose values are fixed
+identifiers (an integer primary key, a seeded UUID) anchors a record pair
+directly, and a key each version generates for itself is matched by content
+and by what references it. Return values with their native Python types (an
+`int` column as `int`, a `bool` as `bool`): comparison is type-strict, so a
+driver that hands back `1` for one version and `True` for the other reports a
+difference.
+
 1. **Type literal.** Add the engine's name to `DatabaseType` in
    `engine/manifest.py`. That makes `database.type: <name>` valid in a manifest
    (still `extra="forbid"`). It also lets `Finding.database_type`,

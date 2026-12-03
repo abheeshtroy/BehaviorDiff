@@ -92,6 +92,9 @@ class MeasuredInstability(BaseModel):
     # outbound call group -> per version, path -> kinds of value seen where it
     # varied. Calibration only excuses differences of the kind it observed.
     outbound_kinds: dict[str, PathKinds] = Field(default_factory=dict)
+    # Set when a match gave up its bounded search while measuring: some fields
+    # may have been labeled noise that isn't.
+    matching_exhausted: bool = False
 
     def http_paths(self, workflow: str, step_index: int) -> set[str]:
         return self.http.get(workflow, {}).get(step_index, set())
@@ -137,7 +140,11 @@ def _envelope(observation: HttpObservation) -> dict[str, Any]:
 
 
 def measure_step(
-    observations: list[HttpObservation], config: NormalizeConfig, fixed: Iterable[str] = frozenset()
+    observations: list[HttpObservation],
+    config: NormalizeConfig,
+    fixed: Iterable[str] = frozenset(),
+    *,
+    flags: dict[str, bool] | None = None,
 ) -> tuple[Noise, set[str]]:
     """(unstable paths, unordered body lists) for one HTTP step, from repeated runs of one version.
 
@@ -147,7 +154,7 @@ def measure_step(
     and headers vary or they don't: "status", "headers.<name>". The unstable
     paths are a Noise carrying the kinds of value seen at each.
     """
-    body_unstable, unordered = calibrate([o.body for o in observations], config, fixed)
+    body_unstable, unordered = calibrate([o.body for o in observations], config, fixed, flags=flags)
     kinds = {body_path(p): seen for v in body_unstable.versions for p, seen in v.items()}
     first = _envelope(observations[0])
     for later in observations[1:]:
@@ -169,17 +176,24 @@ def _leaf_paths(value: Any, path: str = "") -> list[tuple[str, Any]]:
 
 
 def unstable_columns(
-    deltas: list[DBDiff], config: NormalizeConfig, fixed: Iterable[str] = frozenset()
+    deltas: list[DBDiff],
+    config: NormalizeConfig,
+    fixed: Iterable[str] = frozenset(),
+    *,
+    flags: dict[str, bool] | None = None,
 ) -> dict[str, Noise]:
     """Database calibration: match each later run to run 1, collect columns that differ.
 
     Each dataset's columns come back as a Noise carrying the kinds of value
     this version showed in them where they differed; a record one run has
     and the other doesn't shows "absent" beside its values' kinds.
+    flags["exhausted"] is set when a match gave up its bounded search.
     """
+    flags = {} if flags is None else flags
     result: dict[str, dict[str, set[str]]] = {}
     for later in deltas[1:]:
-        diff, _ = match_deltas(deltas[0], later, Identity(config, fixed))
+        diff, m = match_deltas(deltas[0], later, Identity(config, fixed))
+        flags["exhausted"] = flags.get("exhausted", False) or m.exhausted
         for ds, dd in diff.datasets.items():
             kinds = result.setdefault(ds, {})
             for rc in dd.modified:
@@ -239,6 +253,7 @@ class CalibrationSamples:
         measured = MeasuredInstability(runs=self.runs)
         if self.runs < 2:
             return measured
+        flags: dict[str, bool] = {"exhausted": False}
 
         for label in ("base", "target"):
             for (workflow, step_index), runs in _group_http(self._http[label]).items():
@@ -247,7 +262,7 @@ class CalibrationSamples:
                         f"calibration: {label} step {workflow}[{step_index}] was observed in "
                         f"{len(runs)} of {self.runs} runs; every run must execute the same steps"
                     )
-                unstable, unordered = measure_step(runs, config, fixed)
+                unstable, unordered = measure_step(runs, config, fixed, flags=flags)
                 if unstable:
                     measured.http.setdefault(workflow, {}).setdefault(step_index, set()).update(unstable)
                     measured.http_kinds.setdefault(workflow, {}).setdefault(step_index, PathKinds()).add(
@@ -259,7 +274,7 @@ class CalibrationSamples:
             deltas = self._database[label]
             if not deltas:
                 continue
-            for dataset, columns in unstable_columns(deltas, config, fixed).items():
+            for dataset, columns in unstable_columns(deltas, config, fixed, flags=flags).items():
                 measured.database.setdefault(dataset, set()).update(columns)
                 for kinds in columns.versions:
                     measured.database_kinds.setdefault(dataset, PathKinds()).add(label, kinds)
@@ -268,10 +283,13 @@ class CalibrationSamples:
             runs = self._outbound[label]
             for service in sorted({name for run in runs for name in run}):
                 per_run = [run.get(service, []) for run in runs]
-                for group, paths in unstable_call_paths(per_run, config, service=service, fixed=fixed).items():
+                for group, paths in unstable_call_paths(
+                    per_run, config, service=service, fixed=fixed, flags=flags
+                ).items():
                     measured.outbound.setdefault(group, set()).update(paths)
                     measured.outbound_kinds.setdefault(group, PathKinds()).add(label, paths.versions[0])
 
+        measured.matching_exhausted = flags["exhausted"]
         log.info(
             "calibration measured",
             runs=self.runs,

@@ -71,6 +71,9 @@ class OutboundCallDiff(BaseModel):
     only_in_target: list[OutboundCall] = Field(default_factory=list)
     # Paired calls (counted in in_both) whose every change was measured noise.
     suppressed: int = 0
+    # Set when matching gave up its bounded search: some of these differences
+    # may not be real.
+    matching_exhausted: bool = False
 
 
 def _decode_body(raw_body: bytes) -> Any:
@@ -110,17 +113,25 @@ def call_items(calls: list[OutboundCall], service: str) -> list[Item]:
 
 
 def unstable_call_paths(
-    runs: list[list[OutboundCall]], config: NormalizeConfig, *, service: str, fixed: Iterable[str] = frozenset()
+    runs: list[list[OutboundCall]],
+    config: NormalizeConfig,
+    *,
+    service: str,
+    fixed: Iterable[str] = frozenset(),
+    flags: dict[str, bool] | None = None,
 ) -> dict[str, Noise]:
     """Outbound calibration: per endpoint group, the paths (star form) that varied across identical runs.
 
     Each group's paths are a Noise carrying the kinds of value this version
-    showed at them where they varied.
+    showed at them where they varied. flags["exhausted"] is set when a match
+    gave up its bounded search.
     """
+    flags = {} if flags is None else flags
     result: dict[str, dict[str, set[str]]] = {}
     for later in runs[1:]:
         i = Identity(config, fixed)
         m = match_items(call_items(runs[0], service), call_items(later, service), i)
+        flags["exhausted"] = flags.get("exhausted", False) or m.exhausted
         for b, t in m.pairs:
             kinds = result.setdefault(b.group, {})
             for p in changed_paths(b, t, i):
@@ -217,6 +228,7 @@ class ProxyObserver:
         result = OutboundCallDiff(
             only_in_base=[item.payload for item in m.left_b],
             only_in_target=[item.payload for item in m.left_t],
+            matching_exhausted=m.exhausted,
         )
         for b, t in m.pairs:
             noise = (unstable or {}).get(b.group, Noise())

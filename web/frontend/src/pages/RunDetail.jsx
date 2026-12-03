@@ -7,7 +7,8 @@ import JsonBlock from "../components/JsonBlock";
 import SequenceDiagram from "../components/SequenceDiagram";
 import StateNotice from "../components/StateNotice";
 import TimelineScrubber from "../components/TimelineScrubber";
-import { changeIntent, humanizeFinding, runHeadline } from "../lib/findings";
+import { changeIntent, changedPathsLine, humanizeFinding, runHeadline } from "../lib/findings";
+import { runNotices } from "../lib/notices";
 import { scenarioForManifest } from "../lib/scenarios";
 import { CATEGORY_ACCENT, CATEGORY_BADGE, categoryBadgeLabel, findingSummary, suppressedBreakdown, totalSuppressed } from "../lib/surfaces";
 
@@ -21,6 +22,7 @@ function FindingCard({ finding, index, classification, manifestPath }) {
   // comparator's own summary stays on the card either way — it is the record
   // of what was actually observed, and it is what a repro would quote.
   const readable = humanizeFinding(finding, manifestPath);
+  const changed = changedPathsLine(finding);
 
   return (
     <div className="finding-card" onClick={() => setOpen(!open)}>
@@ -35,6 +37,7 @@ function FindingCard({ finding, index, classification, manifestPath }) {
         </div>
         <div className="finding-meta">
           {readable && <div className="finding-raw">{findingSummary(finding)}</div>}
+          {changed && <div className="finding-changed">{changed}</div>}
           {finding.workflow_name && (
             <div className="finding-workflow">
               {finding.workflow_name}{finding.step_index != null && ` · step ${finding.step_index}`}
@@ -133,6 +136,7 @@ export default function RunDetail() {
   const noise = result.noise_summary || {};
   const suppressed = totalSuppressed(noise);
   const breakdown = suppressedBreakdown(noise);
+  const notices = runNotices(result);
   const suspicious = classification?.classifications?.filter(c => c.classification === "suspicious").length || 0;
   const headline = runHeadline(run);
   const intent = changeIntent(run);
@@ -205,6 +209,13 @@ export default function RunDetail() {
       {activeTab === "findings" && (
         <>
           {/* Change intent used to be repeated here; it now leads the page. */}
+          {/* What this comparison could not establish comes before what it found. */}
+          {notices.map((notice) => (
+            <div key={notice.code} className="info-panel run-notice">
+              <div className="info-label">{notice.title}</div>
+              <div className="info-text">{notice.text}</div>
+            </div>
+          ))}
           {classification?.summary && (
             <div className="info-panel">
               <div className="info-label">Assessment</div>

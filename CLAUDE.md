@@ -21,7 +21,9 @@ Orchestrator (orchestrator.py)
 Calibration (calibration.py, driven by pipeline.py)
   - Runs the workflows N times per version (normalize.calibration_runs, default 3;
     the comparison run counts as the Nth), resetting both versions before each run
-  - normalizer.detect_instability per HTTP step and per dataset; base ∪ target
+  - Measures what varies per HTTP step, per dataset and per outbound endpoint, with the
+    same identity-aware matching as the comparison; base ∪ target. Also finds response
+    lists whose order varies (compared as unordered)
   - N=1 = no calibration (rules only); skipped when attached via --base-url/--target-url
     ↓
 Runner (runner.py)
@@ -30,19 +32,26 @@ Runner (runner.py)
     ↓
 Observers (observers/)
   - http.py: captures request/response pairs
-  - datastore.py: shared Snapshot/DBDiff models plus diff/compare_deltas (pure, engine-agnostic)
+  - datastore.py: shared Snapshot/DBDiff models, diff, and the database adapter for the
+    matcher (compare_deltas; pure, engine-agnostic)
   - postgres.py / mysql.py: snapshot selected datasets before/after each workflow (see CONTRIBUTING.md to add another)
-  - proxy.py: intercepts and records outbound HTTP calls
+  - proxy.py: intercepts and records outbound HTTP calls; the outbound adapter (ProxyObserver.diff)
+    ↓
+Identity-aware matching (identity.py, matching.py, bodies.py; docs/design/identity-matching.md)
+  - An identifier is fixed (same in both versions: seeded, repeated in every run, or held by
+    both sides; compared exactly) or generated (maps one-to-one, never by position)
+  - One graph-aware matcher pairs database records, outbound calls and unordered list elements
+  - Values compare type-strictly; dict key order never matters
+  - The pipeline collects fixed ids (matching.collect_fixed) before measuring and comparing
     ↓
 Normalizer (normalizer.py)
-  - Suppresses nondeterministic noise (UUIDs, timestamps, record order)
-  - detect_instability: finds fields that vary across repeated runs of one version
-  - Applies field-level ignore rules from the manifest
+  - Shared rule helpers: field-path patterns (ignore_fields, uuid_fields, unordered_lists)
+    and numeric tolerance
     ↓
 Comparator (comparator.py)
-  - Diffs normalized observations between base and target
-  - Sets aside fields calibration measured as nondeterministic (per step / per dataset)
-  - Produces structured findings with raw evidence
+  - Turns matched observations into findings naming their changed_paths
+  - Sets aside paths calibration measured as nondeterministic (per step / dataset / endpoint)
+  - Produces structured findings with raw evidence, plus notices for what it couldn't establish
   - noise_summary counts suppressed-by-rule and suppressed-by-measurement separately
 ```
 
@@ -68,7 +77,8 @@ for Postgres and MySQL), via the label map in web/frontend/src/lib/surfaces.js.
 ## Key design decisions
 
 - **Manifest-driven**: the engine knows nothing about any specific app. Everything comes from the manifest — start command, health check, database seed, datasets to observe, outbound services, workflows.
-- **Noise suppression by measurement**: the pipeline runs the workflows N times against each version (`normalize.calibration_runs`, default 3) from an identical reset state. Any field that varies across those runs is nondeterministic and is suppressed together with the manifest's ignore rules. A field measured as nondeterministic never produces a finding. N=1 turns this off.
+- **Identity, not position**: generated ids map one-to-one, fixed ids compare exactly, records/calls/list elements pair by identity. Every matcher phase is load-bearing (tests/identity sabotage tests); don't simplify it. Guarantees and limits: docs/design/identity-matching.md. A run that can't establish something carries a notice (identity_unclassified, matching_inconclusive).
+- **Noise suppression by measurement**: the pipeline runs the workflows N times against each version (`normalize.calibration_runs`, default 3) from an identical reset state. Any field that varies across those runs is nondeterministic and is suppressed together with the manifest's ignore rules. Calibration only excuses differences of the kind (absent, null, bool, int, float, string, array, object) it observed at that path, per version. A field measured as nondeterministic never produces a finding. N=1 turns this off.
 - **Evidence over assertion**: every finding includes the raw data (HTTP response, DB records, outbound call). Never report a difference without showing the proof.
 - **Observations are a configured surface**: we observe HTTP responses, selected database datasets, outbound HTTP calls, logs, and latency. We do NOT claim to observe "everything."
 
@@ -80,6 +90,7 @@ for Postgres and MySQL), via the label map in web/frontend/src/lib/surfaces.js.
 - Use httpx for HTTP requests (async where appropriate)
 - Use psycopg for Postgres and PyMySQL for MySQL (not SQLAlchemy — we want raw queries for snapshot diffing)
 - Tests go in tests/ mirroring the source structure
+- Property tests use the Hypothesis profiles in tests/conftest.py: "ci" (default, 200 examples) and "thorough" (1500), selected by HYPOTHESIS_PROFILE. Never loosen tests/identity or tests/regressions to make a change pass
 - No print() for output — use structlog
 - Error handling: fail loudly with clear messages, don't silently continue
 - Every observer returns a typed dataclass/pydantic model, not raw dicts
@@ -143,13 +154,13 @@ normalize:
     - "*.created_at"
     - "*.updated_at"
     - "*.id"
-  uuid_fields:
+  uuid_fields:  # identifier fields, including ids that don't look like UUIDs
     - "*.cart_id"
     - "*.order_id"
   numeric_tolerance: 0.001
-  ignore_record_order:
-    - carts
-    - orders
+  unordered_lists:  # response lists whose order means nothing (body-relative, star form)
+    - "items"
+  # ignore_record_order is deprecated: accepted with a warning, no effect
   calibration_runs: 3  # runs per version to measure nondeterminism; 1 = rules only
 ```
 

@@ -1,25 +1,29 @@
 """Comparator: ties observer diffs together into a unified list of findings.
 
-Each observer (http, postgres, proxy) already knows how to diff its own kind
-of observation; this module doesn't re-derive those diffs. Its job is to
-turn each observer's diff output into Finding objects with consistent
-shape, applying the normalizer to HTTP bodies and database record values along
-the way so that noise (ignored fields, UUIDs, floating-point jitter) doesn't
-surface as a finding. Response headers aren't walked by the normalizer, but the
-manifest's ignore_fields still applies to them under the path "headers.<name>".
+Each observer (http, database, proxy) already knows how to diff its own kind
+of observation; this module doesn't re-derive those diffs. Its job is to turn
+each observer's diff output into Finding objects with consistent shape, each
+naming the paths that changed.
+
+What counts as a difference follows the identity rules
+(docs/design/identity-matching.md): generated ids may differ between the
+versions so long as they map one-to-one, fixed ids compare exactly, values
+compare type-strictly, and records, calls and unordered list elements are
+paired by identity, never by position. Database records and outbound calls
+arrive already matched, with their changed paths; HTTP bodies are compared
+here (engine/bodies.py), each step's body being its own identity scope.
+Response headers are compared by value, with the manifest's ignore_fields
+applied under the path "headers.<name>".
 
 Suppression has two inputs. The manifest's rules (NormalizeConfig) are applied
 first. Then, when calibration measured them, fields shown to vary across
 identical runs of one version (engine/calibration.py's MeasuredInstability)
-are set aside for the step or dataset they were measured in: a difference that
-only touches nondeterministic fields is noise, never a finding. Without a
-measurement the comparison is rules-only.
+are set aside for the step, dataset or endpoint they were measured in: a
+difference that only touches nondeterministic fields is noise, never a
+finding. Without a measurement the comparison is rules-only.
 
-Base and target are normalized independently (a fresh Normalizer per side),
-the same pattern normalizer.detect_instability uses for repeated runs of one
-version: it makes UUID placeholders positional ("first UUID seen on this
-side") rather than tied to the literal value, so two different random UUIDs
-in the same structural position still compare equal.
+A run can also carry notices: plain statements about what this comparison
+could not establish (see NOTICE_* below).
 """
 
 from __future__ import annotations
@@ -47,6 +51,25 @@ log = structlog.get_logger(__name__)
 # datastores are added.
 FindingCategory = Literal["http", "database", "outbound", "latency"]
 FindingSeverity = Literal["changed", "added", "removed"]
+
+# Calibration ran once and no database was observed, so a reference to an
+# existing record can't be told apart from an id the run generated.
+NOTICE_IDENTITY_UNCLASSIFIED = "identity_unclassified"
+# A match gave up its bounded search: some findings may not be real.
+NOTICE_MATCHING_INCONCLUSIVE = "matching_inconclusive"
+
+# What each notice means, for a person reading the run.
+NOTICE_MESSAGES: dict[str, str] = {
+    NOTICE_IDENTITY_UNCLASSIFIED: (
+        "Calibration ran once and no database was observed, so a reference to an existing record "
+        "can't be told apart from an id this run generated: a response that points at a different "
+        "existing record may go unreported. Run with calibration_runs of 2 or more to cover this."
+    ),
+    NOTICE_MATCHING_INCONCLUSIVE: (
+        "Matching gave up on a very large, highly symmetric structure, so some of these findings "
+        "may not be real differences. Treat them as leads to check, not as fact."
+    ),
+}
 
 
 class Finding(BaseModel):
@@ -110,6 +133,9 @@ class ComparisonResult(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     noise_summary: NoiseSummary = Field(default_factory=NoiseSummary)
     metadata: ComparisonMetadata
+    # What this comparison could not establish, as NOTICE_* codes. Empty on
+    # runs stored before notices existed.
+    notices: list[str] = Field(default_factory=list)
 
 
 def describe_body_paths(paths: list[str]) -> str:
@@ -136,8 +162,11 @@ def _compare_http(
     fixed: Iterable[str],
     unstable: Noise,
     unordered: set[str],
+    flags: dict[str, bool],
 ) -> tuple[Finding | None, bool]:
     """The step's finding, or None when it was noise; the flag says measurement suppressed it.
+
+    flags["exhausted"] is set when matching the body's lists gave up its search.
 
     The body is compared path by path under the identity rules
     (engine/bodies.py): each step's body is its own identity scope, generated
@@ -147,6 +176,7 @@ def _compare_http(
     """
     identity = Identity(config, fixed)
     changed = body_diff(diff.base.body, diff.target.body, identity, Overlay(identity), set(unordered))
+    flags["exhausted"] = flags["exhausted"] or identity.exhausted
 
     # A header is a field like any other, so the manifest's ignore rules apply
     # to it under the path "headers.<name>". Without this, a volatile header
@@ -340,6 +370,7 @@ def compare(
     findings: list[Finding] = []
     measured = instability or MeasuredInstability()
     noise = NoiseSummary(calibration_runs=measured.runs)
+    flags = {"exhausted": measured.matching_exhausted}
 
     for http_diff in http_diffs:
         finding, by_measurement = _compare_http(
@@ -348,6 +379,7 @@ def compare(
             fixed,
             measured.http_noise(http_diff.workflow, http_diff.step_index),
             measured.http_unordered_paths(http_diff.workflow, http_diff.step_index),
+            flags,
         )
         if finding is None:
             noise.http_suppressed += 1
@@ -364,9 +396,17 @@ def compare(
         findings.extend(database_findings)
         noise.database_suppressed += suppressed
         noise.measured_database_suppressed += measured_suppressed
+        flags["exhausted"] = flags["exhausted"] or database_diff.matching_exhausted
 
     if outbound_diff is not None:
         findings.extend(_compare_outbound(outbound_diff))
+        flags["exhausted"] = flags["exhausted"] or outbound_diff.matching_exhausted
+
+    notices: list[str] = []
+    if measured.runs <= 1 and database_diff is None:
+        notices.append(NOTICE_IDENTITY_UNCLASSIFIED)
+    if flags["exhausted"]:
+        notices.append(NOTICE_MATCHING_INCONCLUSIVE)
 
     metadata = ComparisonMetadata(
         total_workflows=total_workflows,
@@ -381,5 +421,6 @@ def compare(
         noise_suppressed=noise.total_suppressed,
         suppressed_by_rule=noise.rule_suppressed,
         suppressed_by_measurement=noise.measured_suppressed,
+        notices=notices,
     )
-    return ComparisonResult(findings=findings, noise_summary=noise, metadata=metadata)
+    return ComparisonResult(findings=findings, noise_summary=noise, metadata=metadata, notices=notices)

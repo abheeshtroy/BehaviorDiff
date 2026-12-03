@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/daa9bcf0-c1a5-44b2-9287-6eba7ca1141c
 
 You point BehaviorDiff at two running versions of the same app (base and target), give it a manifest describing what to test and what to observe, and it tells you exactly what's different — with raw evidence, not assertions.
 
-The observation surface is configured, not assumed. You choose which HTTP routes to exercise, which database datasets (tables, for Postgres and MySQL) to snapshot, and which outbound services to mock. Noise (timestamps, UUIDs, record ordering) is suppressed by measurement, not by rules alone.
+The observation surface is configured, not assumed. You choose which HTTP routes to exercise, which database datasets (tables, for Postgres and MySQL) to snapshot, and which outbound services to mock. Noise (timestamps, generated IDs, record ordering) is suppressed by measurement and by identity-aware matching, not by rules alone.
 
 It runs from the CLI or from a web dashboard, which triggers runs, streams their progress live, and keeps every run around to look at afterwards.
 
@@ -48,13 +48,14 @@ Runner (engine/runner.py)
     ▼
 Observers (engine/observers/)
     │  http.py:     request/response comparison
-    │  datastore.py: shared snapshot model, delta-of-deltas diffing
+    │  datastore.py: shared snapshot model, delta-of-deltas matching
     │  postgres.py / mysql.py: per-engine snapshot (key fields + records)
-    │  proxy.py:    outbound call recording and mock responses
+    │  proxy.py:    outbound call recording, mock responses, call matching
     ▼
-Normalizer (engine/normalizer.py)
-    │  UUID remapping, field ignoring, numeric tolerance,
-    │  instability detection over calibration's repeated runs
+Identity-aware matching (engine/identity.py, matching.py, bodies.py)
+    │  Generated IDs map one-to-one, fixed IDs compare exactly, values
+    │  compare type-strictly; records, calls and list elements pair by
+    │  identity, never by position (docs/design/identity-matching.md)
     ▼
 Comparator (engine/comparator.py)
     │  Unifies all observer diffs into structured findings, suppressing
@@ -478,14 +479,23 @@ manifest is one of the demo ones, and otherwise just doesn't draw those views.
 
 **Separate database per version.** Each version gets its own database instance, seeded identically. The engine compares mutation deltas (what each version changed) rather than raw state, so writes from one version never pollute the other's observations.
 
-**Dual-track variable capture.** When a workflow step captures a value (like `cart_id`), each version captures its own. The base version's cart ID is used for base's subsequent requests, the target's for target's. The normalizer's UUID remapping handles comparison.
+**Dual-track variable capture.** When a workflow step captures a value (like `cart_id`), each version captures its own. The base version's cart ID is used for base's subsequent requests, the target's for target's. Identity-aware comparison (below) handles the two IDs being different.
 
-**Noise suppression by measurement.** Before comparing, the engine runs the workflows N times against each version (`normalize.calibration_runs`, default 3), resetting both versions to their freshly seeded state before every run: each database is dropped, recreated, and seeded again, the apps restart, and the outbound recordings are cleared. The comparison run itself counts as the Nth. Any field whose normalized value varies across those identical runs of one version — in an HTTP status, header, or body, or a database column — is nondeterministic and can't be evidence of a behavioral change. It is suppressed alongside the manifest's `ignore_fields`, scoped to the workflow step or table it was measured in, and the unstable sets of base and target are unioned. A finding is still reported if anything stable differs, and its evidence stays raw. `noise_summary` counts what was suppressed by rule and by measurement separately, and the run's `calibration_complete` event lists the fields measured as nondeterministic. Set `calibration_runs: 1` for a single, rules-only run per version: faster, but noise you didn't predict in a rule becomes a finding. Calibration needs the engine to own the environments, so it is skipped (with a `calibration_skipped` event) when attaching to running versions with `--base-url`/`--target-url`.
+**Identity, not position.** Most of what a run produces contains IDs each version generates for itself. An ID is *generated* (new in this run) or *fixed* (the same in both versions: in the seed, repeated in every calibration run, or held by both sides). Base's generated ID may stand for target's only if that pairing is one-to-one everywhere it is used; fixed IDs compare exactly, which is what catches a response or row that points at the wrong existing record. Database records, outbound calls and the elements of unordered response lists are paired by a graph-aware matcher, never by position, so record order, JSON key order and fresh IDs never produce a finding. Values compare type-strictly: `true` is not `1` and `2` is not `2.0`, because typed clients reject those changes. Findings name what changed: `body changed: total, items[*].price`, `record modified in orders (key={'id': 4}): product_id`, `outbound call POST /v1/authorize changed: body.amount`.
+
+- `uuid_fields` declares identifier fields, including ones whose values don't look like UUIDs (`ord_8f3k2`). Values that look like UUIDs are identifiers wherever they sit.
+- `unordered_lists` declares response lists whose order means nothing (body-relative, star form: `orders`, `data.items[*].tags`); their elements are matched as a bag. Calibration finds such lists on its own when their order varies across runs. An ordered list whose contents are the same but reordered is reported as `list order (orders)`.
+- `ignore_record_order` is deprecated: records are always matched by identity, so it has no effect. It is still accepted, with a warning.
+
+**Guarantees and limits.** If nothing is reported, there is a one-to-one mapping between generated IDs under which every observed item is identical. When behavior is the same, nothing is reported whenever matching completes; on huge, highly symmetric structures the bounded search can give up, and the run then carries a `matching_inconclusive` notice. With calibration off and no database observed, a reference to an existing record can't be told apart from a fresh ID, and the run carries an `identity_unclassified` notice. A list whose order happens to repeat across calibration runs is treated as ordered: declare it in `unordered_lists`. Each surface is its own identity scope, and header values are compared by value. Details in [docs/design/identity-matching.md](docs/design/identity-matching.md).
+
+**Noise suppression by measurement.** Before comparing, the engine runs the workflows N times against each version (`normalize.calibration_runs`, default 3), resetting both versions to their freshly seeded state before every run: each database is dropped, recreated, and seeded again, the apps restart, and the outbound recordings are cleared. The comparison run itself counts as the Nth. Any field that varies across those identical runs of one version — in an HTTP status, header, or body, a database column, or an outbound call — is nondeterministic and can't be evidence of a behavioral change. Calibration uses the same identity-aware matching as the comparison, so record or list order and freshly generated IDs never make a field look like noise. It is suppressed alongside the manifest's `ignore_fields`, scoped to the workflow step, table or endpoint it was measured in, and the unstable sets of base and target are unioned. Calibration only excuses differences of the kind it observed: a field seen varying as text excuses a different text, not the field turning into a number or an object, or disappearing. A finding is still reported if anything stable differs, and its evidence stays raw. `noise_summary` counts what was suppressed by rule and by measurement separately, and the run's `calibration_complete` event lists the fields measured as nondeterministic. Set `calibration_runs: 1` for a single, rules-only run per version: faster, but noise you didn't predict in a rule becomes a finding. Calibration needs the engine to own the environments, so it is skipped (with a `calibration_skipped` event) when attaching to running versions with `--base-url`/`--target-url`.
 
 ```yaml
 normalize:
   ignore_fields: ["*.created_at", "headers.date"]
-  uuid_fields: ["*.cart_id"]
+  uuid_fields: ["*.cart_id"]      # identifier fields, including non-UUID ids
+  unordered_lists: ["orders"]     # response lists whose order means nothing
   calibration_runs: 3   # runs per version, comparison included; 1 = rules only
 ```
 
@@ -522,7 +532,10 @@ engine/
   manifest.py          # YAML manifest parser with Pydantic validation
   orchestrator.py      # Docker lifecycle management
   runner.py            # Workflow execution with dual-track capture
-  normalizer.py        # Noise suppression
+  normalizer.py        # Field-path patterns and numeric tolerance
+  identity.py          # Fixed vs generated identifiers, type-strict path diff
+  matching.py          # Identity-aware matcher shared by every surface
+  bodies.py            # HTTP body comparison, unordered lists
   comparator.py        # Unified diff → structured findings
   observers/
     http.py            # HTTP response observation and diffing

@@ -93,6 +93,9 @@ class DBDiff(BaseModel):
 
     datasets: dict[str, DatasetDiff]
     key_fields: dict[str, list[str]] = Field(default_factory=dict)
+    # Set by compare_deltas when matching gave up its bounded search: some of
+    # these differences may not be real.
+    matching_exhausted: bool = False
 
 
 class DatastoreObserver(ABC):
@@ -364,7 +367,8 @@ def compare_deltas(
             )
         if not (base_key or target_key):
             raise DatastoreObserverError(f"dataset {dataset!r}: no key fields available to compare deltas")
-    diff, _ = match_deltas(base_delta, target_delta, Identity(config, fixed))
+    diff, m = match_deltas(base_delta, target_delta, Identity(config, fixed))
+    diff.matching_exhausted = m.exhausted
     return diff
 
 

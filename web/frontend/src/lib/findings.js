@@ -94,3 +94,16 @@ export function runHeadline(run) {
   if (scenario) return { badge: scenario.pr, title: scenario.title };
   return { badge: run?.id, title: run?.app_name };
 }
+
+/**
+ * The fields a finding changed, as a line for its card: "Changed: total, status".
+ *
+ * The engine names them on findings about one record, response or call
+ * (Finding.changed_paths). Runs stored before it did, and findings about a
+ * whole item added or removed, have none: then there is no line.
+ */
+export function changedPathsLine(finding) {
+  const paths = finding?.changed_paths;
+  if (!Array.isArray(paths) || paths.length === 0) return null;
+  return `Changed: ${paths.join(", ")}`;
+}

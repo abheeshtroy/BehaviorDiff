@@ -664,6 +664,7 @@ def _outbound_diff(
         merged.in_both.extend(diff.in_both)
         merged.changed.extend(diff.changed)
         merged.suppressed += diff.suppressed
+        merged.matching_exhausted = merged.matching_exhausted or diff.matching_exhausted
         merged.only_in_base.extend(diff.only_in_base)
         merged.only_in_target.extend(diff.only_in_target)
     return merged

@@ -163,6 +163,9 @@ class Identity:
         self.t2b: dict[str, str] = {}
         self.label_b: dict[str, int] = {}
         self.label_t: dict[str, int] = {}
+        # Set when a match in this scope gave up its bounded search: results
+        # may include false differences, and the run says so.
+        self.exhausted = False
 
     def is_identifier(self, path: str, value: Any) -> bool:
         return isinstance(value, str) and (

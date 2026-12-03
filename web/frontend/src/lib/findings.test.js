@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeIntent, findingKey, humanizeFinding, runHeadline } from "./findings";
+import { changeIntent, changedPathsLine, findingKey, humanizeFinding, runHeadline } from "./findings";
 
 const MANIFEST = "demo/manifests/scenario1-checkout-validation.yaml";
 
@@ -167,5 +167,18 @@ describe("runHeadline", () => {
   it("falls back to the run id and app name otherwise", () => {
     const run = { manifest_path: "demo/manifests/other.yaml", id: "run_9", app_name: "other-api" };
     expect(runHeadline(run)).toEqual({ badge: "run_9", title: "other-api" });
+  });
+});
+
+describe("changedPathsLine", () => {
+  it("lists the paths a finding changed", () => {
+    expect(changedPathsLine({ changed_paths: ["total", "status"] })).toBe("Changed: total, status");
+  });
+
+  it("has no line when the finding names no paths", () => {
+    expect(changedPathsLine({ changed_paths: [] })).toBeNull();
+    expect(changedPathsLine({ changed_paths: null })).toBeNull();
+    expect(changedPathsLine({ summary: "record inserted into orders" })).toBeNull();
+    expect(changedPathsLine(null)).toBeNull();
   });
 });
