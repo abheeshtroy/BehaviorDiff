@@ -129,6 +129,56 @@ class TestGeneratedRepo:
             assert (build_dir / scenario.slug / "Dockerfile").is_file(), scenario.branch
 
 
+class TestIdentityBranches:
+    """The identity benchmark cases (20-28) live in two modules of their own.
+
+    Every overlay replaces a whole file, so an identity branch that touched a
+    module an older branch also overlays would quietly change what that older
+    branch is compared against. These keep the two sets of modules apart.
+    """
+
+    NEW_MODULES = {"app/catalog.py", "app/cart_lines.py"}
+    IDENTITY_BRANCHES = {
+        "bug/suggest-priciest": "app/catalog.py",
+        "bug/in-stock-as-int": "app/catalog.py",
+        "noop/reorder-suggestion-keys": "app/catalog.py",
+        "bug/line-wrong-product": "app/cart_lines.py",
+        "bug/line-qty-cap": "app/cart_lines.py",
+        "bug/reserve-skips-first-line": "app/cart_lines.py",
+        "bug/lines-subtotal-rounded": "app/cart_lines.py",
+        "noop/extract-reserve-helper": "app/cart_lines.py",
+        "noop/batch-line-inserts": "app/cart_lines.py",
+    }
+
+    def test_each_identity_branch_changes_exactly_its_module(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for branch, module in self.IDENTITY_BRANCHES.items():
+            changed = _git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{branch}").splitlines()
+            assert changed == [module], branch
+
+    def test_no_other_branch_touches_the_new_modules(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for scenario in builder.SCENARIOS:
+            if scenario.branch in self.IDENTITY_BRANCHES:
+                continue
+            changed = set(_git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{scenario.branch}").splitlines())
+            assert not changed & self.NEW_MODULES, scenario.branch
+
+    def test_main_registers_both_routers(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        main_py = (repo_dir / "app" / "main.py").read_text()
+        assert "app.include_router(catalog.router)" in main_py
+        assert "app.include_router(cart_lines.router)" in main_py
+
+    def test_identity_manifests_observe_products_explicitly(self) -> None:
+        manifests = [load_manifest(p) for p in sorted(MANIFEST_DIR.glob("bench2*.yaml"))]
+        targets = {m.compare.target_ref for m in manifests}
+        assert targets == set(self.IDENTITY_BRANCHES)
+        for manifest in manifests:
+            assert manifest.database is not None
+            assert "products" in manifest.database.observe_datasets, manifest.compare.target_ref
+
+
 class TestOverlaySources:
     def test_overlay_touching_an_unknown_path_is_rejected(self, tmp_path: Path) -> None:
         overlay = tmp_path / "overlay"

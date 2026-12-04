@@ -1,0 +1,44 @@
+# Benchmark regression 24: in_stock comes back as 1 instead of true.
+#
+# An HTTP-surface test. Target computes in_stock in SQL and returns the integer
+# the database gives it, so a JSON boolean becomes a JSON number. A client that
+# checks `in_stock === true` now sees every product as out of stock.
+#
+# Guards: values compare type-strictly. The engine before identity-aware
+# matching compared bodies with Python equality, where True == 1, so the change
+# was invisible. This workflow is one GET and creates no cart: nothing is
+# generated, so the only possible difference is the type.
+app:
+  name: shop-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: postgres
+  seed: seed.sql
+  observe_datasets:
+    - products
+
+compare:
+  base_ref: main
+  target_ref: bug/in-stock-as-int
+  repo: ../.demo-repo  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: look-up-a-product
+    steps:
+      - method: GET
+        path: /api/products/MUG-BLACK
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "*.updated_at"
+    - "headers.date"      # response clock, not behaviour
+  uuid_fields:
+    - "*.cart_id"
+    - "*.order_id"
+    - "*.id"
+  numeric_tolerance: 0.001

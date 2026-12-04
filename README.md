@@ -374,7 +374,8 @@ version's app at it through the service's `env_var` (default
 pipeline then diffs the recorded calls between base and target. The demo app
 reads its provider from `PAYMENT_URL` and approves in-process when that is unset.
 The outbound benchmark cases (`bench12`–`bench14`) set `env_var: PAYMENT_URL`, so
-their payment calls go through the proxy and are diffed. The three scenario
+their payment calls go through the proxy and are diffed; `bench27` does the same
+for the warehouse with `env_var: WAREHOUSE_URL`. The three scenario
 manifests leave `PAYMENT_URL` unset, so they use the in-process stub and rely on
 `payment_calls`.
 
@@ -398,7 +399,7 @@ tests/test_integration_mysql.py`), and one demo scenario: `demo/stock-api-mysql`
 with benchmark case 18 (`bench18-mysql-skip-stock-decrement`), where an order
 stops reserving its stock and only the MySQL row diff shows it. It has not been
 validated against real-world MySQL applications, large schemas, or MySQL
-versions other than 8.4. The other seventeen benchmark cases run on Postgres.
+versions other than 8.4. The other twenty-seven benchmark cases run on Postgres.
 
 Runs stored before the surface was renamed (category `postgres`,
 `postgres_suppressed`, `observing_postgres`) are translated to the new names
