@@ -7,8 +7,8 @@
 # Guards: one changed field on one of several new records whose ids are all
 # generated. The finding must name that line and only that line. The engine
 # before identity-aware matching paired new records by position after sorting
-# them by their random ids, so the qty change could be attributed to the
-# wrong line, or show up as a cascade of changes on lines that did not change.
+# them by their random ids. Its calibration saw that mispairing change qty on
+# every run, marked qty as noise, and so missed the one qty that really changed.
 app:
   name: shop-api
   start: uvicorn app.main:app --host 0.0.0.0 --port 8000

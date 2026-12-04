@@ -7,9 +7,10 @@
 #
 # Guards: a new record pointing at a different existing record. The line ids
 # and the cart id are generated, product_id is a seeded id. The engine before
-# identity-aware matching paired new records by position and numbered every
-# UUID in them, so the two product ids collapsed to placeholders and the
-# change was missed or reported on the wrong line.
+# identity-aware matching paired new records by position under their random
+# ids and numbered every UUID in them, so the two product ids collapsed to
+# placeholders; its calibration saw the same mispairing on every run, marked
+# the line columns as noise, and the change was missed.
 app:
   name: shop-api
   start: uvicorn app.main:app --host 0.0.0.0 --port 8000
