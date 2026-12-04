@@ -14,13 +14,18 @@ repository (demo/build_demo_repo.py) changes exactly one module of it:
     app/carts.py        bug/hardcode-cart-total, bug/break-discount-math,
                         bug/corrupt-discount-total
     app/payment.py      bug/skip-payment-record, bug/wrong-payment-amount
+    app/catalog.py      bug/suggest-priciest, bug/in-stock-as-int,
+                        noop/reorder-suggestion-keys
+    app/cart_lines.py   bug/line-wrong-product, bug/line-qty-cap,
+                        bug/reserve-skips-first-line, bug/lines-subtotal-rounded,
+                        noop/extract-reserve-helper, noop/batch-line-inserts
 """
 
 from __future__ import annotations
 
 from fastapi import FastAPI
 
-from app import carts, checkout, fulfillment, orders, receipts
+from app import cart_lines, carts, catalog, checkout, fulfillment, orders, receipts
 
 app = FastAPI(title="shop-api")
 
@@ -31,6 +36,8 @@ def health():
 
 
 app.include_router(carts.router)
+app.include_router(cart_lines.router)
+app.include_router(catalog.router)
 app.include_router(checkout.router)
 app.include_router(fulfillment.router)
 app.include_router(orders.router)

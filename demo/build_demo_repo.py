@@ -270,6 +270,85 @@ SCENARIOS = (
         subject="checkout: name the cart row for what it holds",
         body="Same rename as noop/rename-internal-var, on top of the confirmation code.",
     ),
+    # Identity cases: bugs and controls in the catalog and cart-line modules,
+    # which deal in seeded product ids and ids each run generates. Each one is
+    # a shape of change that comparing by position, by placeholder or loosely
+    # by type got wrong; the benchNN manifest says which.
+    Scenario(
+        branch="bug/suggest-priciest",
+        overlay="bug-suggest-priciest",
+        subject="catalog: reuse the featured-products query for suggestions",
+        body=(
+            "The suggestion and the storefront's featured row ranked products "
+            "with two different queries. Share the featured query so the two "
+            "cannot drift apart."
+        ),
+    ),
+    Scenario(
+        branch="bug/in-stock-as-int",
+        overlay="bug-in-stock-as-int",
+        subject="catalog: compute in_stock in SQL",
+        body=(
+            "The product lookup fetched the stock count only to compare it with "
+            "zero. Let the database answer the question and drop the count."
+        ),
+    ),
+    Scenario(
+        branch="noop/reorder-suggestion-keys",
+        overlay="noop-reorder-suggestion-keys",
+        subject="catalog: build the suggestion response from a dict literal",
+        body="Every other route returns a literal; this one was the odd dict() call out.",
+    ),
+    Scenario(
+        branch="bug/line-wrong-product",
+        overlay="bug-line-wrong-product",
+        subject="cart_lines: accept skus without a color suffix",
+        body=(
+            "The old mobile app sends the base sku (MUG, HAT) and every one of "
+            "those adds answered 422. Match on the part before the first dash "
+            "so those clients can add to a cart again."
+        ),
+    ),
+    Scenario(
+        branch="bug/line-qty-cap",
+        overlay="bug-line-qty-cap",
+        subject="cart_lines: move the per-line cap into a constant",
+        body="The clamp was a literal in the insert; name it and say what it does.",
+    ),
+    Scenario(
+        branch="bug/reserve-skips-first-line",
+        overlay="bug-reserve-skips-first-line",
+        subject="cart_lines: drop the summary-row handling from reserve",
+        body=(
+            "The reserve query used to lead with a summary row for the whole "
+            "cart. It reads the lines straight from cart_lines now, so there is "
+            "nothing left to special-case."
+        ),
+    ),
+    Scenario(
+        branch="bug/lines-subtotal-rounded",
+        overlay="bug-lines-subtotal-rounded",
+        subject="cart_lines: show line subtotals in whole dollars",
+        body=(
+            "The cart page shows prices without cents, and rounding each line "
+            "there disagreed with the totals. Round once, where the lines are built."
+        ),
+    ),
+    Scenario(
+        branch="noop/extract-reserve-helper",
+        overlay="noop-extract-reserve-helper",
+        subject="cart_lines: extract the warehouse call into a helper",
+        body="reserve() read as two jobs in one function; give the warehouse call its own.",
+    ),
+    Scenario(
+        branch="noop/batch-line-inserts",
+        overlay="noop-batch-line-inserts",
+        subject="cart_lines: insert cart lines in one batch",
+        body=(
+            "A twenty-line cart made twenty round-trips to the database. Build "
+            "the rows first and send them with executemany."
+        ),
+    ),
 )
 
 # The MySQL app's scenarios. Overlays still live in demo/variants/, prefixed
