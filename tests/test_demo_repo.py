@@ -171,12 +171,67 @@ class TestIdentityBranches:
         assert "app.include_router(cart_lines.router)" in main_py
 
     def test_identity_manifests_observe_products_explicitly(self) -> None:
-        manifests = [load_manifest(p) for p in sorted(MANIFEST_DIR.glob("bench2*.yaml"))]
+        manifests = [load_manifest(p) for p in sorted(MANIFEST_DIR.glob("bench2[0-8]-*.yaml"))]
         targets = {m.compare.target_ref for m in manifests}
         assert targets == set(self.IDENTITY_BRANCHES)
         for manifest in manifests:
             assert manifest.database is not None
             assert "products" in manifest.database.observe_datasets, manifest.compare.target_ref
+
+
+class TestCartMetaBranches:
+    """The JSON-column cases (29-32) live in app/cart_meta.py, which no other branch touches."""
+
+    MODULE = "app/cart_meta.py"
+    BRANCHES = {
+        "bug/meta-status-overwritten",
+        "bug/meta-drops-a-tag",
+        "noop/meta-sorted-tags",
+        "bug/meta-renames-a-tag",
+    }
+
+    def test_each_branch_changes_exactly_cart_meta(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for branch in self.BRANCHES:
+            changed = _git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{branch}").splitlines()
+            assert changed == [self.MODULE], branch
+
+    def test_no_other_branch_touches_cart_meta(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for scenario in builder.SCENARIOS:
+            if scenario.branch in self.BRANCHES:
+                continue
+            changed = _git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{scenario.branch}").splitlines()
+            assert self.MODULE not in changed, scenario.branch
+
+    def test_main_registers_the_router(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        assert "app.include_router(cart_meta.router)" in (repo_dir / "app" / "main.py").read_text()
+
+    def test_the_manifests_observe_carts_and_cart_meta(self) -> None:
+        paths = [p for n in ("29", "30", "31", "32") for p in MANIFEST_DIR.glob(f"bench{n}-*.yaml")]
+        manifests = [load_manifest(p) for p in paths]
+        assert {m.compare.target_ref for m in manifests} == self.BRANCHES
+        for manifest in manifests:
+            assert manifest.database is not None
+            assert manifest.database.observe_datasets == ["carts", "cart_meta"]
+
+    def test_the_tag_dropping_branch_filters_a_named_tag_not_a_slice(self, built: tuple[Path, Path]) -> None:
+        """Slicing the set would drop a different tag each run, and calibration would call it noise."""
+        repo_dir, _ = built
+        source = _git(repo_dir, "show", f"bug/meta-drops-a-tag:{self.MODULE}")
+        assert 'PLACEHOLDER_TAG = "express"' in source
+        assert "[1:]" not in source and "[:-1]" not in source
+
+
+    def test_the_tag_renaming_branch_keeps_the_set_and_the_response(self, built: tuple[Path, Path]) -> None:
+        """Order must still vary (a set), and only the stored tag may differ, not the response."""
+        repo_dir, _ = built
+        base = _git(repo_dir, "show", f"{builder.BASE_BRANCH}:{self.MODULE}")
+        source = _git(repo_dir, "show", f"bug/meta-renames-a-tag:{self.MODULE}")
+        assert 'CARRIER_TAG_NAMES = {"express": "expedited"}' in source
+        assert "list(set(" in source and "sorted(" not in source
+        assert source.split("return ")[-1] == base.split("return ")[-1]
 
 
 class TestOverlaySources:

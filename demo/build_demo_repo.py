@@ -349,6 +349,42 @@ SCENARIOS = (
             "the rows first and send them with executemany."
         ),
     ),
+    Scenario(
+        branch="bug/meta-status-overwritten",
+        overlay="bug-meta-status-overwritten",
+        subject="cart_meta: start every cart's metadata as open",
+        body=(
+            "Clients were sending whatever status they last saw, so stale tabs "
+            "moved carts backwards. Store the initial status here and let "
+            "checkout advance it."
+        ),
+    ),
+    Scenario(
+        branch="bug/meta-drops-a-tag",
+        overlay="bug-meta-drops-a-tag",
+        subject="cart_meta: skip the placeholder tag",
+        body=(
+            "The storefront sends 'express' as a stand-in until the shopper "
+            "picks a delivery option, and it showed up on carts as if it were "
+            "chosen. Filter the placeholder out before storing the tags."
+        ),
+    ),
+    Scenario(
+        branch="noop/meta-sorted-tags",
+        overlay="noop-meta-sorted-tags",
+        subject="cart_meta: store tags sorted",
+        body="The stored tag list came back in a different order on every deploy; sort it so diffs of the table read cleanly.",
+    ),
+    Scenario(
+        branch="bug/meta-renames-a-tag",
+        overlay="bug-meta-renames-a-tag",
+        subject="cart_meta: use the carrier's name for the express tier",
+        body=(
+            "The label printer and the carrier's API both call the express tier "
+            "'expedited', and every shipment needed a lookup to translate our tag. "
+            "Store the carrier's name so the tag can be passed through as is."
+        ),
+    ),
 )
 
 # The MySQL app's scenarios. Overlays still live in demo/variants/, prefixed

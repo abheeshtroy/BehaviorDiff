@@ -56,3 +56,9 @@ CREATE TABLE IF NOT EXISTS cart_lines (
     qty INTEGER NOT NULL,
     unit_price_cents INTEGER NOT NULL
 );
+
+-- Free-form metadata a cart carries: one JSON document per cart.
+CREATE TABLE IF NOT EXISTS cart_meta (
+    cart_id TEXT PRIMARY KEY REFERENCES carts(id),
+    meta JSONB NOT NULL
+);

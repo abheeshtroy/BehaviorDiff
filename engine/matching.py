@@ -13,6 +13,11 @@ engine/bodies.py) and describes its items:
     keyvals    a fixed key, where the surface has one (primary keys)
     key_paths  the edges that are the item's own key (everything else is a
                reference to some other item)
+    bags       for database records: which lists inside the parts are bags
+               (Bags). Set, its parts compare the way a response body does
+               (engine/bodies.py): bag lists match element by element whatever
+               their order, and an ordered list whose contents only moved is
+               one "<list>[order]" change. Unset, lists compare by position.
 
 Matching (one algorithm for all surfaces):
   1. Fixed keys anchor items that are certainly the same item.
@@ -51,10 +56,28 @@ import structlog
 
 from engine.identity import _ABSENT, Identity, Overlay, diff_paths, relabel
 from engine.manifest import NormalizeConfig
+from engine.normalizer import matches_list_pattern
 
 log = structlog.get_logger(__name__)
 SEARCH_BUDGET = 50_000          # candidate checks per component pair before giving up
 SEARCH_MAX_COMPONENT = 400      # items; larger components rely on the greedy pass only
+
+
+@dataclass(frozen=True)
+class Bags:
+    """Which lists inside an item's parts are bags: matched as a multiset, never by position.
+
+    Paths are relative to each part, in star form ("meta.tags",
+    "lines[*].codes"). measured holds lists calibration saw reorder while
+    their contents held; declared holds the manifest's patterns.
+    """
+
+    measured: frozenset[str] = frozenset()
+    declared: tuple[str, ...] = ()
+
+    def is_bag(self, path: str) -> bool:
+        form = star(path)
+        return form in self.measured or matches_list_pattern(form, self.declared)
 
 
 @dataclass
@@ -65,6 +88,7 @@ class Item:
     keyvals: list[tuple[str, Any]] = field(default_factory=list)
     key_paths: frozenset[str] = frozenset()
     payload: Any = None
+    bags: Bags | None = None
 
 
 @dataclass
@@ -87,10 +111,30 @@ def star(path: str) -> str:
 
 # ------------------------------------------------------------------ comparison of parts
 
-def parts_diff(a: list[tuple[str, Any]], b: list[tuple[str, Any]], i: Identity, ov: Overlay | None) -> list[str]:
+def has_list(value: Any) -> bool:
+    if isinstance(value, list):
+        return True
+    return isinstance(value, dict) and any(has_list(v) for v in value.values())
+
+
+def part_diff(va: Any, vb: Any, i: Identity, ov: Overlay, bags: Bags | None) -> list[str]:
+    """Paths where two values of a part differ: by position, or as bodies are compared when bags is set.
+
+    Without a list in either value the two ways agree, so the plain walk is used.
+    """
+    if bags is None or not (has_list(va) or has_list(vb)):
+        return diff_paths(va, vb, i, ov)
+    from engine.bodies import record_diff  # bodies builds on this module
+
+    return record_diff(va, vb, i, ov, bags)
+
+
+def parts_diff(
+    a: list[tuple[str, Any]], b: list[tuple[str, Any]], i: Identity, ov: Overlay, bags: Bags | None = None
+) -> list[str]:
     out: list[str] = []
     for (name, va), (_, vb) in zip(a, b):
-        out += [f"{name}:{p}" if p else name for p in diff_paths(va, vb, i, ov)]
+        out += [f"{name}:{p}" if p else name for p in part_diff(va, vb, i, ov, bags)]
     return out
 
 
@@ -100,21 +144,24 @@ def changed_paths(b: Item, t: Item, i: Identity) -> list[str]:
     parts_b, parts_t = dict(b.parts), dict(t.parts)
     single = len(b.compared) == 1
     for name in b.compared:
-        for p in diff_paths(parts_b[name], parts_t[name], i, Overlay(i)):
+        for p in part_diff(parts_b[name], parts_t[name], i, Overlay(i), b.bags):
             out.append(p if single else relabel(p, name if not p else f"{name}{p}" if p.startswith("[") else f"{name}.{p}"))
     return out
 
 
-def _labelize(value: Any, i: Identity, path: str, edges: list[tuple[str, str]]) -> Any:
+def _labelize(value: Any, i: Identity, path: str, edges: list[tuple[str, str]], bags: Bags | None = None) -> Any:
     if isinstance(value, dict):
         items = []
         for key in sorted(value, key=str):
             child = f"{path}.{key}" if path else str(key)
             if not i.ignored(child):
-                items.append((str(key), _labelize(value[key], i, child, edges)))
+                items.append((str(key), _labelize(value[key], i, child, edges, bags)))
         return ("d", tuple(items))
     if isinstance(value, list):
-        return ("l", tuple(_labelize(c, i, f"{path}[{n}]", edges) for n, c in enumerate(value)))
+        if bags is not None and bags.is_bag(path):
+            # A bag's fingerprint and its edges ignore element order.
+            return ("b", tuple(sorted((_labelize(c, i, f"{path}[*]", edges, bags) for c in value), key=repr)))
+        return ("l", tuple(_labelize(c, i, f"{path}[{n}]", edges, bags) for n, c in enumerate(value)))
     if i.is_generated(path, value):
         edges.append((path, value))
         return ("g",)
@@ -135,7 +182,7 @@ def _build(items: list[Item], side: str, i: Identity) -> tuple[list[Rec], dict[s
         labels, edges = [], []
         for name, value in item.parts:
             part_edges: list[tuple[str, str]] = []
-            labels.append((name, _labelize(value, i, "", part_edges)))
+            labels.append((name, _labelize(value, i, "", part_edges, item.bags)))
             edges += [(f"{name}:{p}", g) for p, g in part_edges]
         r.label, r.edges = (item.group, tuple(labels)), edges
         r.gen_key = not item.keyvals or any(v is _ABSENT or i.is_generated(f, v) for f, v in item.keyvals)
@@ -223,7 +270,7 @@ def _map_component(
         for bn in cls_b[c]:
             for k, tn in enumerate(free):
                 trial = ov.copy()
-                if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial):
+                if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial, rb[bn].item.bags):
                     ov = trial
                     pairs.append((bn, tn))
                     free.pop(k)
@@ -258,7 +305,7 @@ def _map_component(
             if budget[0] < 0:
                 return None
             trial = ov.copy()
-            if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial):
+            if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial, rb[bn].item.bags):
                 found = solve(k + 1, used | {tn}, trial, acc + [(bn, tn)])
                 if found:
                     return found
@@ -351,7 +398,7 @@ def _localise(
 
     def take(bn: int, tn: int) -> None:
         ov = Overlay(i)
-        parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, ov)
+        parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, ov, rb[bn].item.bags)
         ov.commit()  # bind what is consistent; inconsistencies stay visible as changed paths
         pairs.append((bn, tn))
         left_b.discard(bn)
@@ -387,7 +434,7 @@ def _localise(
                         if tn not in left_t:
                             continue
                         trial = Overlay(i)
-                        if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial):
+                        if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial, rb[bn].item.bags):
                             trial.commit()
                             pairs.append((bn, tn))
                             left_b.discard(bn)

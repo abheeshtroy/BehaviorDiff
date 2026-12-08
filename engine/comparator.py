@@ -34,7 +34,7 @@ import structlog
 from pydantic import BaseModel, Field
 
 from engine.bodies import body_diff
-from engine.calibration import MeasuredInstability, body_path, column_of
+from engine.calibration import MeasuredInstability, body_path
 from engine.identity import _ABSENT, Identity, Noise, Overlay, excused
 from engine.identity import changed as changed_value
 from engine.manifest import DatabaseType, NormalizeConfig
@@ -232,18 +232,20 @@ def _compare_database_modified(
     dataset: str,
     record_change: RecordChange,
     database_type: DatabaseType,
-    unstable_columns: Noise,
+    unstable_paths: Noise,
 ) -> tuple[Finding | None, bool]:
     """The record's finding, or None when it was noise; the flag says measurement suppressed it.
 
     What changed was decided by the matcher (record_change.changed_paths),
     under the manifest's rules and the identity rules; nothing is re-derived
-    here. A path whose column calibration measured as unstable is set aside,
-    if the change is of a kind calibration observed in that column.
+    here. A changed path is set aside only when calibration measured that
+    same path as unstable ("meta.touched_at"; "meta.tags[*]" for an element
+    of a bag list), and only if the change is of a kind it observed there.
+    A sibling of a noisy field is never excused by it.
     """
     if not record_change.changed_paths:
         return None, False
-    changed = [str(path) for path in record_change.changes() if not excused(unstable_columns, column_of(path), path)]
+    changed = [str(path) for path in record_change.changes() if not excused(unstable_paths, str(path), path)]
     if not changed:
         return None, True
 

@@ -137,7 +137,7 @@ def test_a_column_varying_across_runs_is_unstable_for_its_dataset() -> None:
     measured = samples.measure(NormalizeConfig())
 
     assert measured.database == {"orders": {"token"}}
-    assert measured.database_columns("payments") == set()
+    assert measured.database_paths("payments") == set()
 
 
 def test_a_varying_column_records_the_kinds_each_version_showed() -> None:

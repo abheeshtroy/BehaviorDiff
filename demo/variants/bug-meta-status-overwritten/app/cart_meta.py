@@ -1,0 +1,53 @@
+"""Cart metadata: a cart's status and tags, kept as one JSON document.
+
+PUT /api/carts/{cart_id}/meta replaces the cart's metadata. Tags are a set:
+sending one twice stores it once, and the stored list has no meaningful order.
+
+The bug/meta-status-overwritten, bug/meta-drops-a-tag, bug/meta-renames-a-tag
+and noop/meta-sorted-tags branches change this module.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from app.db import connect
+
+router = APIRouter()
+
+
+class MetaRequest(BaseModel):
+    tags: list[str]
+    status: str
+
+
+# Every cart's metadata starts open; checkout moves it on from there.
+INITIAL_STATUS = "open"
+
+
+@router.put("/api/carts/{cart_id}/meta")
+def put_meta(cart_id: str, req: MetaRequest):
+    meta = {
+        "status": INITIAL_STATUS,
+        # A set drops repeats; its iteration order changes from one process to
+        # the next (string hashing is randomized per start), so the stored
+        # list's order does too.
+        "tags": list(set(req.tags)),
+        # When the metadata was last written. Deliberately not named
+        # created_at or updated_at: the benchmark manifests ignore those, and
+        # this clock value must be noise only calibration can remove.
+        "touched_at": datetime.now(timezone.utc).isoformat(),
+    }
+    with connect() as conn:
+        if not conn.execute("SELECT id FROM carts WHERE id = %s", (cart_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Cart not found")
+        conn.execute(
+            "INSERT INTO cart_meta (cart_id, meta) VALUES (%s, %s::jsonb) "
+            "ON CONFLICT (cart_id) DO UPDATE SET meta = EXCLUDED.meta",
+            (cart_id, json.dumps(meta)),
+        )
+    return {"cart_id": cart_id}

@@ -81,6 +81,15 @@ class DatabaseConfig(StrictModel):
     # takes a single snapshot, as before settling existed.
     settle_timeout: float = Field(default=5.0, ge=0)
     settle_interval: float = Field(default=0.25, gt=0)
+    # Record lists whose order carries no meaning: dataset name -> paths
+    # relative to a record, in star form ("tags", "meta.tags",
+    # "lines[*].codes"). Their elements are always matched as a bag. The
+    # database counterpart of normalize.unordered_lists: calibration finds such
+    # lists on its own when their order varies across identical runs; declare
+    # the ones it can't see vary (calibration_runs of 1, say). A mapping rather
+    # than "dataset.path" strings, because a dataset name may itself contain
+    # dots (a MongoDB collection, say).
+    unordered_lists: dict[str, list[str]] = Field(default_factory=dict)
 
     @field_validator("observe_datasets")
     @classmethod
@@ -89,6 +98,33 @@ class DatabaseConfig(StrictModel):
             if not dataset.strip():
                 raise ValueError("observe_datasets entries must not be blank")
         return value
+
+    @field_validator("unordered_lists")
+    @classmethod
+    def unordered_lists_not_blank(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        for dataset, paths in value.items():
+            if not dataset.strip():
+                raise ValueError("unordered_lists dataset names must not be blank")
+            for path in paths:
+                if not path.strip():
+                    raise ValueError(f"unordered_lists[{dataset!r}] entries must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def unordered_lists_name_observed_datasets(self) -> "DatabaseConfig":
+        """A dataset named in unordered_lists must be observed.
+
+        With observe_datasets set that is known now, so an unknown name is an
+        error. Without it the datasets are discovered at run time, and the
+        pipeline warns about any name discovery didn't find.
+        """
+        if self.observe_datasets:
+            unknown = sorted(set(self.unordered_lists) - set(self.observe_datasets))
+            if unknown:
+                raise ValueError(
+                    f"unordered_lists names datasets that observe_datasets does not list: {unknown}"
+                )
+        return self
 
 
 class MockResponse(StrictModel):

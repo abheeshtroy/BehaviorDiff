@@ -3,7 +3,7 @@ import random
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from engine.calibration import unstable_columns
+from engine.calibration import unstable_paths
 from engine.identity import Identity
 from engine.manifest import NormalizeConfig
 from engine.observers.datastore import DBDiff, DatasetDiff, RecordChange, match_deltas
@@ -63,7 +63,7 @@ def test_R7_calibration_keeps_real_fields_and_regression_surfaces():
     runs = [delta([{"id": "a1", "total": 5}, {"id": "b1", "total": 10}]),
             delta([{"id": "a2", "total": 10}, {"id": "b2", "total": 5}]),
             delta([{"id": "a3", "total": 5}, {"id": "b3", "total": 10}])]
-    assert unstable_columns(runs, cfg) == {}
+    assert unstable_paths(runs, cfg) == {}
     d, _, _ = run({"o": [{"id": "x1", "total": 5}, {"id": "x2", "total": 10}]},
                   {"o": [{"id": "y1", "total": 5}, {"id": "y2", "total": 11}]}, cfg)
     assert changes(d) == 1
@@ -166,4 +166,4 @@ def test_calibration_no_noise_when_runs_only_differ_in_ids_and_order(base, seed)
     kf = {d: ["id"] for d in base}
     as_delta = lambda w: DBDiff(datasets={d: DatasetDiff(inserted=r) for d, r in w.items()}, key_fields=kf)
     runs = [as_delta(base)] + [as_delta(rename_shuffle(base, rnd)[0]) for _ in range(2)]
-    assert unstable_columns(runs, CFG, FIX) == {}
+    assert unstable_paths(runs, CFG, FIX) == {}
