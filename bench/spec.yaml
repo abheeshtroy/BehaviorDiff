@@ -1,8 +1,10 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Twenty-eight seeded regressions, eight controls, and one calibration case —
+# Thirty-six seeded regressions, eleven controls, and one calibration case —
 # twenty-six regressions on the Postgres-backed shop-api (case 34 on
-# Postgres 13), two on the MySQL-backed stock-api (case 33 on MariaDB). Case numbers are positions in this file: new cases are appended,
+# Postgres 13), two on the MySQL-backed stock-api (case 33 on MariaDB), and
+# eight regressions and three controls on the MongoDB-backed orders-api
+# (cases 38-48, case 48 on MongoDB 7.0). Case numbers are positions in this file: new cases are appended,
 # never inserted. The calibration case (case 19) has noise no normalize rule
 # covers and sets `requires_measured_suppression: true`: it passes only when
 # calibration measured that noise and suppressed it, and reports a false
@@ -318,3 +320,88 @@ cases:
   - manifest: demo/manifests/bench37-settings-update-helper.yaml
     label: "Control: the settings UPDATE is extracted into a helper"
     expected: []
+
+  # -- MongoDB: documents, typed values, collections created at runtime -----
+  #
+  # demo/orders-api-mongo. Only products is seeded; orders and order_events
+  # are created by the app's first write and found by discovery after the
+  # workflow. Each note names the collection and changed path.
+
+  - manifest: demo/manifests/bench38-shipping-method-overwritten.yaml
+    label: "MongoDB: every order is quoted express shipping"
+    expected:
+      - surface: database
+        database_type: mongodb
+        type: record_modified  # orders: shipping.method, beside a noisy shipping.quoted_at
+
+  - manifest: demo/manifests/bench39-line-wrong-product-id.yaml
+    label: "MongoDB: an order line stores another product's id"
+    expected:
+      - surface: database
+        database_type: mongodb
+        type: record_modified  # orders: items[0].product_id
+      - surface: http
+        type: body_change      # GET returns the wrong id: items[0].product_id
+
+  - manifest: demo/manifests/bench40-name-update-rewrites-price-as-double.yaml
+    label: "MongoDB: renaming a product rewrites its price as a double"
+    expected:
+      - surface: database
+        database_type: mongodb
+        type: record_modified  # products: price, int -> double, same value
+
+  - manifest: demo/manifests/bench41-stock-inc-as-int64.yaml
+    label: "MongoDB: stock is decremented into an int64"
+    expected:
+      - surface: database
+        database_type: mongodb
+        type: record_modified  # products MUG-BLACK: stock, int -> int64
+      - surface: database
+        database_type: mongodb
+        type: record_modified  # products HAT-RED (engine-assigned _id): stock, int -> int64
+
+  - manifest: demo/manifests/bench42-events-collection-typo.yaml
+    label: "MongoDB: order events go to a misspelt collection"
+    expected:
+      - surface: database
+        database_type: mongodb
+        type: record_deleted   # order_events: base's event, missing in target
+      - surface: database
+        database_type: mongodb
+        type: record_inserted  # orders_events: target's event
+
+  - manifest: demo/manifests/bench43-order-id-as-string.yaml
+    label: "MongoDB: the order _id is stored as a string, not an ObjectId"
+    expected:
+      - surface: database
+        database_type: mongodb
+        type: record_modified  # orders: _id, objectId -> string
+      - surface: database
+        database_type: mongodb
+        type: record_modified  # order_events: order_id, objectId -> string
+
+  - manifest: demo/manifests/bench44-get-order-wrong-product.yaml
+    label: "MongoDB: GET shows another product on an order's first line"
+    expected:
+      - surface: http
+        type: body_change      # items[0].product_id; the stored order is unchanged
+
+  - manifest: demo/manifests/bench45-order-doc-field-order.yaml
+    label: "Control: the order document's fields are written in another order"
+    expected: []
+
+  - manifest: demo/manifests/bench46-tags-sorted.yaml
+    label: "Control: an order's tags are stored sorted"
+    expected: []
+
+  - manifest: demo/manifests/bench47-events-insert-many.yaml
+    label: "Control: the order event is written with insert_many"
+    expected: []
+
+  # Case 40 with database.image mongo:7.0.
+  - manifest: demo/manifests/bench48-mongo7-price-as-double.yaml
+    label: "MongoDB 7: renaming a product rewrites its price as a double"
+    expected:
+      - surface: database
+        database_type: mongodb
+        type: record_modified  # as case 40

@@ -10,4 +10,5 @@ dist
 demo/.demo-repo/
 demo/.demo-build/
 demo/.demo-repo-mysql/
+demo/.demo-repo-mongo/
 node_modules/

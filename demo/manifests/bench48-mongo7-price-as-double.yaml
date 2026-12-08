@@ -1,0 +1,33 @@
+# Case 40 with database.image mongo:7.0: the MongoDB adapter on MongoDB 7.
+#
+# Expected: as case 40.
+app:
+  name: orders-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: mongodb
+  image: mongo:7.0
+  seed: seed.json
+  # No observe_datasets: every collection is discovered, including orders and
+  # order_events, which the app creates on its first write.
+
+compare:
+  base_ref: main
+  target_ref: bug/name-update-rewrites-price-as-double
+  repo: ../.demo-repo-mongo  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: rename-a-product
+    steps:
+      - method: PATCH
+        path: /api/products/MUG-BLACK
+        body: {"name": "Mug, matte black"}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "headers.date"      # response clock, not behaviour

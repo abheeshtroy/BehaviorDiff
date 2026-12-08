@@ -65,6 +65,61 @@ def _is_mysql(manifest_path: Path) -> bool:
     return manifest.database is not None and manifest.database.type == "mysql"
 
 
+def _is_mongo(manifest_path: Path) -> bool:
+    manifest = load_manifest(manifest_path)
+    return manifest.database is not None and manifest.database.type == "mongodb"
+
+
+def _app_of(manifest_path: Path) -> tuple[tuple, Path]:
+    """The scenarios and the repository a manifest's run checks out, by its database type."""
+    if _is_mysql(manifest_path):
+        return builder.MYSQL_SCENARIOS, builder.DEFAULT_MYSQL_REPO_DIR
+    if _is_mongo(manifest_path):
+        return builder.MONGO_SCENARIOS, builder.DEFAULT_MONGO_REPO_DIR
+    return builder.SCENARIOS, builder.DEFAULT_REPO_DIR
+
+
+@pytest.fixture(scope="module")
+def built_mongo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The MongoDB app's repository, built once into a temporary directory."""
+    repo_dir = tmp_path_factory.mktemp("demo-mongo") / "repo"
+    builder.build_mongo(repo_dir)
+    return repo_dir
+
+
+class TestGeneratedMongoRepo:
+    def test_every_mongo_scenario_branch_changes_exactly_one_module_its_overlay(self, built_mongo: Path) -> None:
+        for scenario in builder.MONGO_SCENARIOS:
+            changed = set(_git(built_mongo, "diff", "--name-only", f"{builder.BASE_BRANCH}..{scenario.branch}").splitlines())
+            overlay = builder.VARIANTS_DIR / scenario.overlay
+            expected = {str(p.relative_to(overlay)) for p in overlay.rglob("*") if p.is_file()}
+            assert changed == expected, scenario.branch
+            assert len(changed) == 1 and next(iter(changed)).startswith("app/"), scenario.branch
+
+    def test_the_mongo_app_is_buildable_from_every_ref(self, built_mongo: Path) -> None:
+        for ref in (builder.BASE_BRANCH, *(s.branch for s in builder.MONGO_SCENARIOS)):
+            tracked = set(_git(built_mongo, "ls-tree", "-r", "--name-only", ref).splitlines())
+            assert {"Dockerfile", "requirements.txt", "seed.json", "app/main.py"} <= tracked, ref
+
+    def test_the_seed_holds_only_products_and_leaves_hat_red_to_the_engine(self, built_mongo: Path) -> None:
+        import json
+
+        seed = json.loads((built_mongo / "seed.json").read_text())
+        products = seed["collections"]["products"]["documents"]
+        assert list(seed["collections"]) == ["products"]
+        assert [p["sku"] for p in products] == ["MUG-BLACK", "SHOE-42", "HAT-RED"]
+        assert [("_id" in p) for p in products] == [True, True, False]
+        assert all(type(p["price"]) is int and type(p["stock"]) is int for p in products)
+
+    def test_mongo_manifests_discover_their_collections(self) -> None:
+        manifests = [path for path in sorted(MANIFEST_DIR.glob("*.yaml")) if _is_mongo(path)]
+        assert len(manifests) == 11
+        for path in manifests:
+            manifest = load_manifest(path)
+            assert manifest.database.observe_datasets == [], path.name
+            assert "*.created_at" in manifest.normalize.ignore_fields, path.name
+
+
 class TestGeneratedMySQLRepo:
     def test_every_mysql_scenario_branch_exists_and_changes_only_its_overlay(self, built_mysql: Path) -> None:
         for scenario in builder.MYSQL_SCENARIOS:
@@ -307,14 +362,15 @@ class TestOverlaySources:
 class TestManifestsMatchTheRepo:
     """The manifests and the generator have to agree, or a run dies at checkout."""
 
-    # MySQL manifests run against the MySQL app's repository; every other
-    # manifest runs against shop-api's.
+    # MySQL manifests run against the MySQL app's repository, MongoDB
+    # manifests against the MongoDB app's; every other manifest runs against
+    # shop-api's.
 
     def test_every_manifest_target_ref_is_a_generated_branch(self, built: tuple[Path, Path]) -> None:
         manifests = sorted(MANIFEST_DIR.glob("*.yaml"))
         assert manifests, f"no manifests found in {MANIFEST_DIR}"
         for path in manifests:
-            scenarios = builder.MYSQL_SCENARIOS if _is_mysql(path) else builder.SCENARIOS
+            scenarios, _ = _app_of(path)
             generated = {builder.BASE_BRANCH} | {s.branch for s in scenarios}
             manifest = load_manifest(path)
             assert manifest.compare.base_ref in generated, path.name
@@ -322,7 +378,7 @@ class TestManifestsMatchTheRepo:
 
     def test_every_manifest_points_at_the_generated_repository(self) -> None:
         for path in sorted(MANIFEST_DIR.glob("*.yaml")):
-            expected = builder.DEFAULT_MYSQL_REPO_DIR if _is_mysql(path) else builder.DEFAULT_REPO_DIR
+            _, expected = _app_of(path)
             assert load_manifest(path).app_dir == expected.resolve(), path.name
 
     def test_there_is_a_mysql_manifest(self) -> None:
@@ -336,8 +392,8 @@ class TestManifestsMatchTheRepo:
         }
         for path in sorted(MANIFEST_DIR.glob("*.yaml")):
             manifest = load_manifest(path)
-            if manifest.database is None:
-                continue
+            if manifest.database is None or _is_mongo(path):
+                continue  # the MongoDB manifests name no datasets; their seed is JSON
             seed_sql = seeds[_is_mysql(path)]
             for table in manifest.database.observe_datasets:
                 assert f"create table if not exists {table}" in seed_sql, f"{path.name}: {table}"
