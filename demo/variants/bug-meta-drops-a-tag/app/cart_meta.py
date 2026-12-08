@@ -3,8 +3,8 @@
 PUT /api/carts/{cart_id}/meta replaces the cart's metadata. Tags are a set:
 sending one twice stores it once, and the stored list has no meaningful order.
 
-The bug/meta-status-overwritten, bug/meta-drops-a-tag and noop/meta-sorted-tags
-branches change this module.
+The bug/meta-status-overwritten, bug/meta-drops-a-tag, bug/meta-renames-a-tag
+and noop/meta-sorted-tags branches change this module.
 """
 
 from __future__ import annotations

@@ -375,6 +375,16 @@ SCENARIOS = (
         subject="cart_meta: store tags sorted",
         body="The stored tag list came back in a different order on every deploy; sort it so diffs of the table read cleanly.",
     ),
+    Scenario(
+        branch="bug/meta-renames-a-tag",
+        overlay="bug-meta-renames-a-tag",
+        subject="cart_meta: use the carrier's name for the express tier",
+        body=(
+            "The label printer and the carrier's API both call the express tier "
+            "'expedited', and every shipment needed a lookup to translate our tag. "
+            "Store the carrier's name so the tag can be passed through as is."
+        ),
+    ),
 )
 
 # The MySQL app's scenarios. Overlays still live in demo/variants/, prefixed

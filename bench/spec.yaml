@@ -1,7 +1,7 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Twenty-three seeded regressions, seven controls, and one calibration case —
-# twenty-two regressions on the Postgres-backed shop-api, one on the
+# Twenty-four seeded regressions, seven controls, and one calibration case —
+# twenty-three regressions on the Postgres-backed shop-api, one on the
 # MySQL-backed stock-api. Case numbers are positions in this file: new cases are appended,
 # never inserted. The calibration case (case 19) has noise no normalize rule
 # covers and sets `requires_measured_suppression: true`: it passes only when
@@ -269,3 +269,11 @@ cases:
   - manifest: demo/manifests/bench31-meta-sorted-tags.yaml
     label: "Control: a cart's tags are stored sorted"
     expected: []
+
+  # The "express" tag is stored as "expedited": four tags, one changed.
+  - manifest: demo/manifests/bench32-meta-renames-a-tag.yaml
+    label: "Postgres: one tag is renamed inside a set-ordered JSON list"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # meta.tags[*], one element changed

@@ -180,10 +180,15 @@ class TestIdentityBranches:
 
 
 class TestCartMetaBranches:
-    """The JSON-column cases (29-31) live in app/cart_meta.py, which no other branch touches."""
+    """The JSON-column cases (29-32) live in app/cart_meta.py, which no other branch touches."""
 
     MODULE = "app/cart_meta.py"
-    BRANCHES = {"bug/meta-status-overwritten", "bug/meta-drops-a-tag", "noop/meta-sorted-tags"}
+    BRANCHES = {
+        "bug/meta-status-overwritten",
+        "bug/meta-drops-a-tag",
+        "noop/meta-sorted-tags",
+        "bug/meta-renames-a-tag",
+    }
 
     def test_each_branch_changes_exactly_cart_meta(self, built: tuple[Path, Path]) -> None:
         repo_dir, _ = built
@@ -204,7 +209,7 @@ class TestCartMetaBranches:
         assert "app.include_router(cart_meta.router)" in (repo_dir / "app" / "main.py").read_text()
 
     def test_the_manifests_observe_carts_and_cart_meta(self) -> None:
-        paths = [p for n in ("29", "30", "31") for p in MANIFEST_DIR.glob(f"bench{n}-*.yaml")]
+        paths = [p for n in ("29", "30", "31", "32") for p in MANIFEST_DIR.glob(f"bench{n}-*.yaml")]
         manifests = [load_manifest(p) for p in paths]
         assert {m.compare.target_ref for m in manifests} == self.BRANCHES
         for manifest in manifests:
@@ -217,6 +222,16 @@ class TestCartMetaBranches:
         source = _git(repo_dir, "show", f"bug/meta-drops-a-tag:{self.MODULE}")
         assert 'PLACEHOLDER_TAG = "express"' in source
         assert "[1:]" not in source and "[:-1]" not in source
+
+
+    def test_the_tag_renaming_branch_keeps_the_set_and_the_response(self, built: tuple[Path, Path]) -> None:
+        """Order must still vary (a set), and only the stored tag may differ, not the response."""
+        repo_dir, _ = built
+        base = _git(repo_dir, "show", f"{builder.BASE_BRANCH}:{self.MODULE}")
+        source = _git(repo_dir, "show", f"bug/meta-renames-a-tag:{self.MODULE}")
+        assert 'CARRIER_TAG_NAMES = {"express": "expedited"}' in source
+        assert "list(set(" in source and "sorted(" not in source
+        assert source.split("return ")[-1] == base.split("return ")[-1]
 
 
 class TestOverlaySources:

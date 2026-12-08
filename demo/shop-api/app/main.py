@@ -20,7 +20,7 @@ repository (demo/build_demo_repo.py) changes exactly one module of it:
                         bug/reserve-skips-first-line, bug/lines-subtotal-rounded,
                         noop/extract-reserve-helper, noop/batch-line-inserts
     app/cart_meta.py    bug/meta-status-overwritten, bug/meta-drops-a-tag,
-                        noop/meta-sorted-tags
+                        bug/meta-renames-a-tag, noop/meta-sorted-tags
 """
 
 from __future__ import annotations

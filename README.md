@@ -399,7 +399,7 @@ tests/test_integration_mysql.py`), and one demo scenario: `demo/stock-api-mysql`
 with benchmark case 18 (`bench18-mysql-skip-stock-decrement`), where an order
 stops reserving its stock and only the MySQL row diff shows it. It has not been
 validated against real-world MySQL applications, large schemas, or MySQL
-versions other than 8.4. The other thirty benchmark cases run on Postgres.
+versions other than 8.4. The other thirty-one benchmark cases run on Postgres.
 
 Runs stored before the surface was renamed (category `postgres`,
 `postgres_suppressed`, `observing_postgres`) are translated to the new names
