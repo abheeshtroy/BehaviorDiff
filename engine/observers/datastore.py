@@ -18,10 +18,10 @@ those onto its own concepts.
 
 Everything in this module is the second half, shared by every datastore.
 
-Adding another SQL datastore takes a DatabaseType value (engine/manifest.py),
-a DatastoreObserver subclass here in engine/observers/, and a dispatch entry in
-the pipeline and the orchestrator — never a change to this module. The steps
-are in CONTRIBUTING.md under "Adding a new SQL datastore".
+Adding another datastore takes a DatastoreObserver subclass here in
+engine/observers/ and an adapter in engine/datastores/ that returns it — never
+a change to this module. The steps are in CONTRIBUTING.md under "Adding a
+datastore".
 """
 
 from __future__ import annotations

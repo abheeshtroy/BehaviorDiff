@@ -1004,3 +1004,14 @@ def test_unordered_lists_naming_an_undiscovered_dataset_warn_and_the_rest_reach_
     warnings = [e for e in logs if e["log_level"] == "warning" and "unordered_lists" in e["event"]]
     assert [w["datasets"] for w in warnings] == [["gone"]]
     assert observer_class.compare_deltas.call_args.kwargs["declared"] == {"carts": ["tags"], "gone": ["codes"]}
+
+
+def test_the_database_image_the_orchestrator_ran_reaches_the_comparison(patched: _Patched) -> None:
+    handles = _handles(with_dsns=True)
+    handles.database_image = "postgres:13-alpine"
+    patched.orchestrator.start.return_value = handles
+
+    with _patch_observer(MagicMock()):
+        list(run_pipeline(parse_manifest(_manifest_dict(with_database=True))))
+
+    assert patched.compare.call_args.kwargs["database_image"] == "postgres:13-alpine"

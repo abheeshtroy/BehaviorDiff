@@ -73,6 +73,8 @@ def _mock_psycopg_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = MagicMock()
     conn.__enter__.return_value = conn
     conn.__exit__.return_value = False
+    # The adapter refuses Postgres older than 13 (server_version_num).
+    conn.info.server_version = 160004
     monkeypatch.setattr(pg_adapter.psycopg, "connect", MagicMock(return_value=conn))
 
 
@@ -347,6 +349,8 @@ class TestSeedResolution:
         conn = MagicMock()
         conn.__enter__.return_value = conn
         conn.__exit__.return_value = False
+        # The adapter refuses Postgres older than 13 (server_version_num).
+        conn.info.server_version = 160004
         monkeypatch.setattr(pg_adapter.psycopg, "connect", MagicMock(return_value=conn))
         monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
         monkeypatch.setattr(orch_module.httpx, "get", MagicMock(return_value=MagicMock(status_code=200)))
@@ -631,6 +635,8 @@ def _mock_pymysql(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, MagicMock
     conn = MagicMock()
     conn.__enter__.return_value = conn
     conn.__exit__.return_value = False
+    # The adapter refuses Postgres older than 13 (server_version_num).
+    conn.info.server_version = 160004
     conn.cursor.return_value = cursor
     connect = MagicMock(return_value=conn)
     monkeypatch.setattr(mysql_adapter.pymysql, "connect", connect)
@@ -777,6 +783,8 @@ class TestReset:
         conn = MagicMock()
         conn.__enter__.return_value = conn
         conn.__exit__.return_value = False
+        # The adapter refuses Postgres older than 13 (server_version_num).
+        conn.info.server_version = 160004
         connect = MagicMock(return_value=conn)
         monkeypatch.setattr(pg_adapter.psycopg, "connect", connect)
         monkeypatch.setattr(orch_module.httpx, "get", MagicMock(return_value=MagicMock(status_code=200)))

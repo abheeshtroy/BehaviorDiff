@@ -25,6 +25,9 @@ _POSTGRES_PORT = 5432
 _POSTGRES_READY_TIMEOUT_S = 30.0
 _POSTGRES_READY_INTERVAL_S = 0.5
 
+# reset() uses DROP DATABASE ... WITH (FORCE), which Postgres 13 introduced.
+_MIN_SERVER_VERSION_NUM = 130000
+
 # What psycopg accepts as a URI; a key=value conninfo string has no scheme.
 _SCHEMES = ("postgresql", "postgres")
 
@@ -58,6 +61,15 @@ class PostgresAdapter(DatastoreAdapter):
             _POSTGRES_READY_TIMEOUT_S,
             _POSTGRES_READY_INTERVAL_S,
         )
+        # The image may be any Postgres (database.image); refuse one reset()
+        # cannot work on now, before a workflow runs, rather than at the first reset.
+        try:
+            with psycopg.connect(self.host_dsn(server), connect_timeout=2) as conn:
+                # libpq's server version: server_version_num, e.g. 160004.
+                version_num = conn.info.server_version
+        except psycopg.Error as exc:
+            raise OrchestratorError(f"failed to read the {server.label} {self.name} server version: {exc}") from exc
+        check_server_version(version_num, server.label)
 
     def seed(self, instance: Instance, seed_path: Path) -> None:
         server = _server(instance)
@@ -114,6 +126,15 @@ class PostgresAdapter(DatastoreAdapter):
                 f"database.type is {self.name!r}, so the dsn must be a postgresql:// connection string; "
                 f"got scheme {scheme!r}"
             )
+
+
+def check_server_version(version_num: int, version_label: str) -> None:
+    """Refuse a Postgres older than 13; version_num is server_version_num, e.g. 120022."""
+    if version_num < _MIN_SERVER_VERSION_NUM:
+        raise OrchestratorError(
+            "Postgres 13 or later is required: reset uses DROP DATABASE ... WITH (FORCE); "
+            f"the {version_label} database reports server_version_num {version_num}"
+        )
 
 
 def _dsn(host: str, port: int) -> str:

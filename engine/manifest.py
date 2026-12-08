@@ -73,6 +73,10 @@ class DatabaseConfig(StrictModel):
     # manifest (ai/manifest_gen.py) knows them.
     type: DatabaseType = Field(json_schema_extra={"enum": adapter_names()})
     seed: str
+    # The image the database runs from; absent uses the adapter's default
+    # image. Other images of the same database may work; the README lists the
+    # ones each adapter is tested with.
+    image: str | None = None
     # Datasets (tables, for a SQL engine) to snapshot. Absent or empty observes
     # every keyed user dataset in the connected database/schema (see
     # DatastoreObserver.discover_datasets).
@@ -103,6 +107,13 @@ class DatabaseConfig(StrictModel):
             raise ValueError(
                 f"unsupported database type {value!r}; supported types: {', '.join(supported)}"
             )
+        return value
+
+    @field_validator("image")
+    @classmethod
+    def image_not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("image must not be blank; omit it to use the default image")
         return value
 
     @field_validator("observe_datasets")

@@ -125,6 +125,9 @@ class ComparisonMetadata(BaseModel):
     duration_seconds: float
     # The engine behind the run's database surface; None when none was observed.
     database_type: str | None = None
+    # The image that engine ran from; None when none was observed, or when the
+    # run attached to databases it did not start.
+    database_image: str | None = None
 
 
 class ComparisonResult(BaseModel):
@@ -354,13 +357,15 @@ def compare(
     duration_seconds: float,
     database_type: str | None = None,
     instability: MeasuredInstability | None = None,
+    database_image: str | None = None,
     fixed: Iterable[str] = frozenset(),
 ) -> ComparisonResult:
     """Combine every observer's diff output into one ComparisonResult.
 
     database_diff and outbound_diff are optional since a manifest may not
     configure a database or outbound services at all. database_type names the
-    engine database_diff came from, and is required alongside it.
+    engine database_diff came from, and is required alongside it;
+    database_image the image it ran from, when the engine started it.
 
     instability is what calibration measured; None (or an empty measurement)
     leaves the comparison to the manifest's rules alone.
@@ -415,6 +420,7 @@ def compare(
         total_steps=total_steps,
         duration_seconds=duration_seconds,
         database_type=database_type,
+        database_image=database_image if database_diff is not None else None,
     )
 
     log.info(

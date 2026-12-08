@@ -165,6 +165,11 @@ def _context_bar(result: dict[str, Any], app_name: str | None) -> str:
         items.append(f'<span><small>Workflows</small>{_text(metadata["total_workflows"])}</span>')
     if "duration_seconds" in metadata:
         items.append(f'<span><small>Duration</small>{_text(metadata["duration_seconds"])}s</span>')
+    if metadata.get("database_type"):
+        database = _database_label(str(metadata["database_type"]))
+        if metadata.get("database_image"):
+            database = f"{database} · {metadata['database_image']}"
+        items.append(f'<span><small>Database</small>{_text(database)}</span>')
     generated = metadata.get("generated_at", metadata.get("generated_time", result.get("generated_at", result.get("generated_time"))))
     if generated is not None:
         items.append(f'<span><small>Generated</small>{_text(generated)}</span>')

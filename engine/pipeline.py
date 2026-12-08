@@ -405,6 +405,7 @@ def run_pipeline(
             duration_seconds=round(duration, 2),
             instability=instability,
             fixed=fixed,
+            database_image=handles.database_image,
         )
 
         # AI layer: intent extraction + finding classification. Advisory only —

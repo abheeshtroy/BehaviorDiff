@@ -82,6 +82,8 @@ class RunHandles:
     # recordings can be diffed against each other.
     base_proxy_observers: list[ProxyObserver] = field(default_factory=list)
     target_proxy_observers: list[ProxyObserver] = field(default_factory=list)
+    # The image both versions' databases run from; None without a database.
+    database_image: str | None = None
 
 
 class Orchestrator:
@@ -198,6 +200,7 @@ class Orchestrator:
             target_database_dsn=target_db_dsn,
             base_proxy_observers=list(self._base_proxy_observers),
             target_proxy_observers=list(self._target_proxy_observers),
+            database_image=self._database_image,
         )
 
     def cleanup(self) -> None:
@@ -266,11 +269,18 @@ class Orchestrator:
             network=self._network.name,
             run_id=self.run_id,
             labels=self._labels(),
-            image=adapter.default_image,
+            image=self._database_image or adapter.default_image,  # never None with a database
             register_container=self._containers.append,
             register_volume=self._volumes.append,
         )
         self._db_instances[label] = adapter.provision(ctx, label)
+
+    @property
+    def _database_image(self) -> str | None:
+        """The image the databases run from: the manifest's database.image, else the adapter's default."""
+        if self.manifest.database is None:
+            return None
+        return self.manifest.database.image or self._adapter.default_image
 
     def _database_instance(self, label: str) -> Instance:
         """The database instance belonging to one version."""

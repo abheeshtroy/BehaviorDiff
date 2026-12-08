@@ -1,8 +1,8 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Twenty-four seeded regressions, seven controls, and one calibration case —
-# twenty-three regressions on the Postgres-backed shop-api, one on the
-# MySQL-backed stock-api. Case numbers are positions in this file: new cases are appended,
+# Twenty-six seeded regressions, seven controls, and one calibration case —
+# twenty-four regressions on the Postgres-backed shop-api (case 34 on
+# Postgres 13), two on the MySQL-backed stock-api (case 33 on MariaDB). Case numbers are positions in this file: new cases are appended,
 # never inserted. The calibration case (case 19) has noise no normalize rule
 # covers and sets `requires_measured_suppression: true`: it passes only when
 # calibration measured that noise and suppressed it, and reports a false
@@ -277,3 +277,21 @@ cases:
       - surface: database
         database_type: postgres
         type: record_modified  # meta.tags[*], one element changed
+
+  # -- Database images ------------------------------------------------------
+
+  # Case 18 with database.image mariadb:11.4: the MySQL adapter on MariaDB.
+  - manifest: demo/manifests/bench33-mariadb-skip-stock-decrement.yaml
+    label: "MariaDB: placing an order no longer reserves its stock"
+    expected:
+      - surface: database
+        database_type: mysql   # the adapter, whichever server the image runs
+        type: record_modified  # as case 18
+
+  # Case 8 with database.image postgres:13-alpine: the oldest supported Postgres.
+  - manifest: demo/manifests/bench34-postgres13-wrong-order-status.yaml
+    label: "Postgres 13: the order is stored as pending, not confirmed"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # as case 8
