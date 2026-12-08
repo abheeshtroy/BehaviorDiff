@@ -90,7 +90,7 @@ def test_R7_calibration_does_not_call_a_real_column_noise_because_of_record_orde
                  [{"_id": "a3", "total": 5}, {"_id": "b3", "total": 10}]):
         samples.add_run([], [], d(rows), d(rows))
     measured = samples.measure(cfg, fixed=frozenset())             # PORT: pass fixed ids
-    assert measured.database_columns("orders") == set()
+    assert measured.database_paths("orders") == set()
     f = db_findings(d([{"_id": "x1", "total": 5}, {"_id": "x2", "total": 10}]),
                     d([{"_id": "y1", "total": 5}, {"_id": "y2", "total": 11}]), cfg, instability=measured)
     assert len(f) == 1

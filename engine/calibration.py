@@ -20,12 +20,17 @@ Instability is scoped as narrowly as it was measured:
     the identity rules (engine/bodies.py), which also find the response lists
     whose order varies while their contents don't: those are compared as
     unordered.
-  - Database, per dataset. Each later run's delta is matched against run 1's
-    with the same identity-aware matcher the comparison uses
+  - Database, per dataset and per path. Each later run's delta is matched
+    against run 1's with the same identity-aware matcher the comparison uses
     (observers/datastore.match_deltas), so record order and freshly generated
-    ids never make a column look unstable. A changed path is reduced to the
-    column it starts at; a record one run has and the other doesn't makes
-    every column it holds unstable.
+    ids never make a field look unstable. A record is measured the way a
+    response body is: path by path, so one noisy field inside a JSON column
+    marks that field and nothing beside it ("meta.touched_at", not "meta").
+    The record lists whose order varies while their contents do not are found
+    first (bodies.detect_unordered) and compared as bags: their elements'
+    paths read "[*]" ("meta.tags[*]"); an ordered list's elements keep their
+    index. A flat row's paths are its column names. A record one run has and
+    the other doesn't makes every leaf path it holds unstable.
 
   - Outbound calls, per service and endpoint ("<service> <METHOD> <path
     template>"). Each later run's calls to a service are matched against run
@@ -38,16 +43,15 @@ sets of base and target are unioned: noise in either version is noise.
 
 from __future__ import annotations
 
-import re
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 import structlog
 from pydantic import BaseModel, Field
 
 from engine.manifest import NormalizeConfig
-from engine.bodies import calibrate
+from engine.bodies import calibrate, detect_unordered, leaf_paths
 from engine.identity import Identity, Noise, Overlay, diff_paths, kind_of, record_kinds
-from engine.observers.datastore import DBDiff, match_deltas
+from engine.observers.datastore import DBDiff, dataset_bags, match_deltas
 from engine.observers.http import HttpObservation
 from engine.observers.proxy import OutboundCall, unstable_call_paths
 
@@ -81,9 +85,14 @@ class MeasuredInstability(BaseModel):
     # workflow name -> step index -> per version, path -> kinds of value seen
     # where it varied. Calibration only excuses differences of the kind it observed.
     http_kinds: dict[str, dict[int, PathKinds]] = Field(default_factory=dict)
-    # dataset -> unstable column paths.
+    # dataset -> unstable record-relative paths: "status", "meta.touched_at",
+    # "meta.tags[*]" (an element of an unordered list), "meta.lines[0].qty"
+    # (an ordered list keeps its index). A flat row's paths are column names.
     database: dict[str, set[str]] = Field(default_factory=dict)
-    # dataset -> per version, column -> kinds of value seen where it varied.
+    # dataset -> record lists (record-relative, star form) whose order varied
+    # across identical runs while their contents did not.
+    database_unordered: dict[str, set[str]] = Field(default_factory=dict)
+    # dataset -> per version, path -> kinds of value seen where it varied.
     # Calibration only excuses differences of the kind it observed.
     database_kinds: dict[str, PathKinds] = Field(default_factory=dict)
     # outbound call group ("<service> <METHOD> <path template>") -> unstable
@@ -106,12 +115,12 @@ class MeasuredInstability(BaseModel):
     def http_unordered_paths(self, workflow: str, step_index: int) -> set[str]:
         return self.http_unordered.get(workflow, {}).get(step_index, set())
 
-    def database_columns(self, dataset: str) -> set[str]:
+    def database_paths(self, dataset: str) -> set[str]:
         return self.database.get(dataset, set())
 
     def database_noise(self, dataset: str) -> Noise:
         kinds = self.database_kinds.get(dataset, PathKinds())
-        return Noise(self.database_columns(dataset), [kinds.base, kinds.target])
+        return Noise(self.database_paths(dataset), [kinds.base, kinds.target])
 
     def outbound_noise(self) -> dict[str, Noise]:
         """Per outbound call group, its unstable paths with the kinds each version showed."""
@@ -125,7 +134,7 @@ class MeasuredInstability(BaseModel):
     def unstable_field_count(self) -> int:
         http = sum(len(paths) for steps in self.http.values() for paths in steps.values())
         outbound = sum(len(paths) for paths in self.outbound.values())
-        return http + sum(len(columns) for columns in self.database.values()) + outbound
+        return http + sum(len(paths) for paths in self.database.values()) + outbound
 
 
 def body_path(path: str) -> str:
@@ -164,44 +173,78 @@ def measure_step(
     return Noise(kinds, [kinds]), unordered
 
 
-def column_of(path: str) -> str:
-    """The column a record-relative path starts at: "meta.tags[0]" -> "meta"."""
-    return re.split(r"[.\[]", path, maxsplit=1)[0]
+def _record_value(kind: str, record: Any) -> Any:
+    """The values a delta item stands for: a modified record's after values, else the record."""
+    return record.after if kind == "modified" else record
 
 
-def _leaf_paths(value: Any, path: str = "") -> list[tuple[str, Any]]:
-    if isinstance(value, dict):
-        return [p for k, c in value.items() for p in _leaf_paths(c, f"{path}.{k}" if path else str(k))]
-    return [(path, value)]
-
-
-def unstable_columns(
+def unordered_record_lists(
     deltas: list[DBDiff],
     config: NormalizeConfig,
     fixed: Iterable[str] = frozenset(),
+    declared: Mapping[str, Iterable[str]] | None = None,
+    *,
+    flags: dict[str, bool] | None = None,
+) -> dict[str, set[str]]:
+    """Per dataset, the record lists whose order varied across runs of one version while their contents held.
+
+    Each later run's delta is paired with run 1's, and each pair of records
+    goes through the same detection response bodies use
+    (bodies.detect_unordered). A list found unordered can let more records
+    pair, so pairing repeats until nothing new is found.
+    """
+    flags = {} if flags is None else flags
+    declared = declared or {}
+    found: dict[str, set[str]] = {}
+    while True:
+        before = sum(len(v) for v in found.values())
+        for later in deltas[1:]:
+            datasets = set(deltas[0].datasets) | set(later.datasets)
+            _, m = match_deltas(deltas[0], later, Identity(config, fixed), dataset_bags(datasets, found, declared))
+            flags["exhausted"] = flags.get("exhausted", False) or m.exhausted
+            for b, t in m.pairs:
+                ds, kind, rec_b = b.payload
+                _, _, rec_t = t.payload
+                vb, vt = _record_value(kind, rec_b), _record_value(kind, rec_t)
+                if vb != vt:
+                    detect_unordered(vb, vt, config, fixed, found.setdefault(ds, set()), flags,
+                                     declared=tuple(declared.get(ds, ())))
+        if sum(len(v) for v in found.values()) == before:
+            return {ds: paths for ds, paths in found.items() if paths}
+
+
+def unstable_paths(
+    deltas: list[DBDiff],
+    config: NormalizeConfig,
+    fixed: Iterable[str] = frozenset(),
+    unordered: Mapping[str, Iterable[str]] | None = None,
+    declared: Mapping[str, Iterable[str]] | None = None,
     *,
     flags: dict[str, bool] | None = None,
 ) -> dict[str, Noise]:
-    """Database calibration: match each later run to run 1, collect columns that differ.
+    """Database calibration: match each later run to run 1, collect the record paths that differ.
 
-    Each dataset's columns come back as a Noise carrying the kinds of value
-    this version showed in them where they differed; a record one run has
-    and the other doesn't shows "absent" beside its values' kinds.
+    unordered and declared name, per dataset, the record lists compared as
+    bags (measured, and the manifest's database.unordered_lists). Each
+    dataset's paths come back as a Noise carrying the kinds of value this
+    version showed at them where they differed; a record one run has and the
+    other doesn't shows "absent" beside its values' kinds, at every leaf path.
     flags["exhausted"] is set when a match gave up its bounded search.
     """
     flags = {} if flags is None else flags
     result: dict[str, dict[str, set[str]]] = {}
     for later in deltas[1:]:
-        diff, m = match_deltas(deltas[0], later, Identity(config, fixed))
+        bags = dataset_bags(set(deltas[0].datasets) | set(later.datasets), unordered, declared)
+        diff, m = match_deltas(deltas[0], later, Identity(config, fixed), bags)
         flags["exhausted"] = flags.get("exhausted", False) or m.exhausted
         for ds, dd in diff.datasets.items():
             kinds = result.setdefault(ds, {})
             for rc in dd.modified:
                 for p in rc.changes():
-                    record_kinds(kinds, column_of(p), p)
+                    record_kinds(kinds, str(p), p)
             for rec in dd.inserted + dd.deleted:
-                for p, leaf in _leaf_paths(rec):
-                    kinds.setdefault(column_of(p), set()).update((kind_of(leaf), "absent"))
+                for p, leaf in leaf_paths(rec, bags[ds]):
+                    kinds.setdefault(p, set()).update((kind_of(leaf), "absent"))
     return {ds: Noise(k, [k]) for ds, k in result.items() if k}
 
 
@@ -242,13 +285,20 @@ class CalibrationSamples:
             self._database["base"].append(base_delta)
             self._database["target"].append(target_delta)
 
-    def measure(self, config: NormalizeConfig, fixed: Iterable[str] = frozenset()) -> MeasuredInstability:
+    def measure(
+        self,
+        config: NormalizeConfig,
+        fixed: Iterable[str] = frozenset(),
+        declared_lists: Mapping[str, Iterable[str]] | None = None,
+    ) -> MeasuredInstability:
         """Find the fields that varied across runs of the same version, unioned over both versions.
 
         The manifest's rules apply first, so a field a rule already handles is
         never counted as measured noise. fixed names the identifier values
         known to be the same everywhere (matching.collect_fixed); every other
         identifier is generated, and only its one-to-one consistency counts.
+        declared_lists is the manifest's database.unordered_lists: per
+        dataset, record lists always compared as bags.
         """
         measured = MeasuredInstability(runs=self.runs)
         if self.runs < 2:
@@ -274,9 +324,12 @@ class CalibrationSamples:
             deltas = self._database[label]
             if not deltas:
                 continue
-            for dataset, columns in unstable_columns(deltas, config, fixed, flags=flags).items():
-                measured.database.setdefault(dataset, set()).update(columns)
-                for kinds in columns.versions:
+            unordered = unordered_record_lists(deltas, config, fixed, declared_lists, flags=flags)
+            for dataset, lists in unordered.items():
+                measured.database_unordered.setdefault(dataset, set()).update(lists)
+            for dataset, paths in unstable_paths(deltas, config, fixed, unordered, declared_lists, flags=flags).items():
+                measured.database.setdefault(dataset, set()).update(paths)
+                for kinds in paths.versions:
                     measured.database_kinds.setdefault(dataset, PathKinds()).add(label, kinds)
 
         for label in ("base", "target"):

@@ -28,14 +28,15 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 import structlog
 from pydantic import BaseModel, Field
 
 from engine.identity import _ABSENT, KINDS, ChangedPath, Identity, diff_paths, kinds_at
 from engine.manifest import NormalizeConfig
-from engine.matching import Item, Match, changed_paths, match_items
+from engine.bodies import literal_record_diff
+from engine.matching import Bags, Item, Match, has_list, changed_paths, match_items
 
 log = structlog.get_logger(__name__)
 
@@ -192,9 +193,15 @@ class DatastoreObserver(ABC):
 
     @staticmethod
     def compare_deltas(
-        base_delta: DBDiff, target_delta: DBDiff, config: NormalizeConfig, *, fixed: Iterable[str] = frozenset()
+        base_delta: DBDiff,
+        target_delta: DBDiff,
+        config: NormalizeConfig,
+        *,
+        fixed: Iterable[str] = frozenset(),
+        unordered: Mapping[str, Iterable[str]] | None = None,
+        declared: Mapping[str, Iterable[str]] | None = None,
     ) -> DBDiff:
-        return compare_deltas(base_delta, target_delta, config, fixed=fixed)
+        return compare_deltas(base_delta, target_delta, config, fixed=fixed, unordered=unordered, declared=declared)
 
 
 def _same_state(first: Snapshot, second: Snapshot) -> bool:
@@ -244,7 +251,20 @@ def diff(before: Snapshot, after: Snapshot) -> DBDiff:
     return DBDiff(datasets=datasets, key_fields=key_fields)
 
 
-def db_items(delta: DBDiff, key_fields: dict[str, list[str]]) -> list[Item]:
+def dataset_bags(
+    datasets: Iterable[str],
+    unordered: Mapping[str, Iterable[str]] | None = None,
+    declared: Mapping[str, Iterable[str]] | None = None,
+) -> dict[str, Bags]:
+    """Per dataset, the record lists to match as bags: measured (star form) and declared (patterns)."""
+    unordered, declared = unordered or {}, declared or {}
+    return {
+        ds: Bags(measured=frozenset(unordered.get(ds, ())), declared=tuple(declared.get(ds, ())))
+        for ds in datasets
+    }
+
+
+def db_items(delta: DBDiff, key_fields: dict[str, list[str]], bags: Mapping[str, Bags] | None = None) -> list[Item]:
     """The database adapter: each record in a delta is one item for the matcher.
 
     Items group by dataset and kind (inserted, deleted, modified), so only like
@@ -252,10 +272,15 @@ def db_items(delta: DBDiff, key_fields: dict[str, list[str]]) -> list[Item]:
     modified record carries its key, before and after values, and only its
     after values are reported. The key fields are the item's fixed key when
     their values are fixed identifiers; generated keys are matched by content.
+
+    A record is compared the way a response body is: its dataset's bag lists
+    (bags) match as multisets, and an ordered list whose contents only moved
+    is one "<list>[order]" change.
     """
     items: list[Item] = []
     for ds in sorted(delta.datasets):
         kf = key_fields.get(ds, [])
+        ds_bags = (bags or {}).get(ds) or Bags()
         for kind in KINDS:
             for rec in getattr(delta.datasets[ds], kind):
                 if kind == "modified":
@@ -264,26 +289,36 @@ def db_items(delta: DBDiff, key_fields: dict[str, list[str]]) -> list[Item]:
                                       compared=["after"],
                                       keyvals=[(f, rec.key.get(f, _ABSENT)) for f in kf],
                                       key_paths=frozenset(f"{p}:{f}" for p in ("key", "before", "after") for f in kf),
-                                      payload=(ds, kind, rec)))
+                                      payload=(ds, kind, rec), bags=ds_bags))
                 else:
                     items.append(Item(group=f"{ds}\x00{kind}", parts=[("record", rec)], compared=["record"],
                                       keyvals=[(f, rec.get(f, _ABSENT)) for f in kf],
                                       key_paths=frozenset(f"record:{f}" for f in kf),
-                                      payload=(ds, kind, rec)))
+                                      payload=(ds, kind, rec), bags=ds_bags))
     return items
 
 
-def match_deltas(base_delta: DBDiff, target_delta: DBDiff, identity: Identity) -> tuple[DBDiff, Match]:
+def match_deltas(
+    base_delta: DBDiff, target_delta: DBDiff, identity: Identity, bags: Mapping[str, Bags] | None = None
+) -> tuple[DBDiff, Match]:
     """compare_deltas over an Identity the caller holds, also returning the raw Match.
 
     The Match says whether the two deltas are structurally different and
     whether the bounded search gave up anywhere; compare_deltas is the
-    everyday entry point.
+    everyday entry point. bags: per dataset, the record lists matched as bags.
     """
     datasets = sorted(set(base_delta.datasets) | set(target_delta.datasets))
     key_fields = {ds: (base_delta.key_fields.get(ds) or target_delta.key_fields.get(ds) or []) for ds in datasets}
+    bags = dict(bags or {})
     i = identity
-    m = match_items(db_items(base_delta, key_fields), db_items(target_delta, key_fields), i)
+    m = match_items(db_items(base_delta, key_fields, bags), db_items(target_delta, key_fields, bags), i)
+
+    def one_sided(before: dict[str, Any], after: dict[str, Any], ds: str) -> list[str]:
+        """A record only one side modified: its own before and after, from one environment."""
+        ds_bags = bags.get(ds) or Bags()
+        if not (has_list(before) or has_list(after)):
+            return diff_paths(before, after, i, None)
+        return literal_record_diff(before, after, i.config, ds_bags)
 
     out = {ds: DatasetDiff() for ds in datasets}
 
@@ -309,7 +344,7 @@ def match_deltas(base_delta: DBDiff, target_delta: DBDiff, identity: Identity) -
             out[ds].inserted.append(rec)       # base deleted it, target still has it
         else:
             out[ds].modified.append(RecordChange.of(rec.key, rec.after, rec.before,
-                                                    diff_paths(rec.after, rec.before, i, None)))
+                                                    one_sided(rec.after, rec.before, ds)))
     for item in m.left_t:
         ds, kind, rec = item.payload
         if kind == "inserted":
@@ -318,7 +353,7 @@ def match_deltas(base_delta: DBDiff, target_delta: DBDiff, identity: Identity) -
             out[ds].deleted.append(rec)
         else:
             out[ds].modified.append(RecordChange.of(rec.key, rec.before, rec.after,
-                                                    diff_paths(rec.before, rec.after, i, None)))
+                                                    one_sided(rec.before, rec.after, ds)))
 
     for ds, dd in out.items():
         kf = key_fields[ds]
@@ -329,7 +364,13 @@ def match_deltas(base_delta: DBDiff, target_delta: DBDiff, identity: Identity) -
 
 
 def compare_deltas(
-    base_delta: DBDiff, target_delta: DBDiff, config: NormalizeConfig, *, fixed: Iterable[str] = frozenset()
+    base_delta: DBDiff,
+    target_delta: DBDiff,
+    config: NormalizeConfig,
+    *,
+    fixed: Iterable[str] = frozenset(),
+    unordered: Mapping[str, Iterable[str]] | None = None,
+    declared: Mapping[str, Iterable[str]] | None = None,
 ) -> DBDiff:
     """Compare what changed in base's own database against what changed in target's own database.
 
@@ -347,6 +388,13 @@ def compare_deltas(
     database comparison is one identity scope. fixed names the identifier
     values known to be the same in both environments (see
     matching.collect_fixed).
+
+    A record is compared the way a response body is: unordered (per dataset,
+    the record lists calibration measured as unordered, in star form) and
+    declared (per dataset, the manifest's database.unordered_lists patterns)
+    name the lists matched as bags, whatever their order; an element changed
+    inside one is named at "[*]". Any other list is ordered, and when only its
+    order differs the one changed path is "<list>[order]".
 
     Polarity reads from base to target:
       - a record only target inserted -> inserted; only base inserted -> deleted
@@ -367,7 +415,8 @@ def compare_deltas(
             )
         if not (base_key or target_key):
             raise DatastoreObserverError(f"dataset {dataset!r}: no key fields available to compare deltas")
-    diff, m = match_deltas(base_delta, target_delta, Identity(config, fixed))
+    datasets = set(base_delta.datasets) | set(target_delta.datasets)
+    diff, m = match_deltas(base_delta, target_delta, Identity(config, fixed), dataset_bags(datasets, unordered, declared))
     diff.matching_exhausted = m.exhausted
     return diff
 

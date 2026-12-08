@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import fnmatch
 import math
+from typing import Iterable
 
 from engine.manifest import NormalizeConfig
 
@@ -32,6 +33,19 @@ def _matches_any(path: str, patterns: list[str]) -> bool:
         if pattern.startswith("*.") and fnmatch.fnmatch(last_segment, pattern[2:]):
             return True
     return False
+
+
+def matches_list_pattern(form: str, patterns: Iterable[str]) -> bool:
+    """Whether a list path in star form ("data.items[*].tags") matches a declared list pattern.
+
+    The patterns are star form too, so their "[*]" is the literal index
+    marker, not an fnmatch character class; "*" elsewhere still matches
+    anything, as in the other field patterns.
+    """
+    patterns = list(patterns)
+    if not form or not patterns:
+        return False
+    return form in patterns or _matches_any(form, [p.replace("[", "[[]") for p in patterns])
 
 
 def is_ignored_field(path: str, config: NormalizeConfig) -> bool:

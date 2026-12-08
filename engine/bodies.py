@@ -15,6 +15,11 @@ Paths for elements of an unordered list use [*]: "orders[*].total". A list
 the manifest names in normalize.unordered_lists (a star-form, body-relative
 pattern) is always matched as a bag.
 
+Database records are compared the same way (record_diff, used by the matcher
+for items that carry Bags): a record is a document like a body, its bag lists
+being the ones calibration measured for its dataset or the manifest declares in
+database.unordered_lists.
+
 Every changed path carries the kinds of value on each side (ChangedPath), and
 calibration records, per version, the kinds it saw at each unstable path
 (Noise): compare_step excuses only differences of a kind calibration observed.
@@ -40,17 +45,31 @@ from engine.identity import (
     same_value,
 )
 from engine.manifest import NormalizeConfig
-from engine.matching import Item, changed_paths, match_items, star
-from engine.normalizer import _matches_any
+from engine.matching import Bags, Item, changed_paths, match_items, star
+from engine.normalizer import matches_list_pattern
 
 
-def body_diff(b: Any, t: Any, i: Identity, ov: Overlay, unordered: set[str], path: str = "") -> list[str]:
+def body_diff(
+    b: Any,
+    t: Any,
+    i: Identity,
+    ov: Overlay,
+    unordered: set[str],
+    path: str = "",
+    *,
+    declared: Iterable[str] | None = None,
+) -> list[str]:
+    """Changed paths between two documents. declared: the list patterns always matched as bags;
+    None means the manifest's normalize.unordered_lists (response bodies)."""
     out: list[str] = []
-    _walk(b, t, path, i, ov, unordered, out)
+    _walk(b, t, path, i, ov, unordered, out, declared)
     return out
 
 
-def _walk(b: Any, t: Any, path: str, i: Identity, ov: Overlay, unordered: set[str], out: list[str]) -> None:
+def _walk(
+    b: Any, t: Any, path: str, i: Identity, ov: Overlay, unordered: set[str], out: list[str],
+    declared: Iterable[str] | None = None,
+) -> None:
     if isinstance(b, dict) and isinstance(t, dict):
         for key in sorted(set(b) | set(t), key=str):
             child = f"{path}.{key}" if path else str(key)
@@ -59,10 +78,10 @@ def _walk(b: Any, t: Any, path: str, i: Identity, ov: Overlay, unordered: set[st
             if key not in b or key not in t:
                 out.append(changed(child, b.get(key, _ABSENT), t.get(key, _ABSENT)))
                 continue
-            _walk(b[key], t[key], child, i, ov, unordered, out)
+            _walk(b[key], t[key], child, i, ov, unordered, out, declared)
         return
     if isinstance(b, list) and isinstance(t, list):
-        if _unordered(path, i, unordered):
+        if _unordered(path, i, unordered, declared):
             out += _bag(b, t, path, i, ov)
             return
         aligned: list[str] = []
@@ -72,7 +91,7 @@ def _walk(b: Any, t: Any, path: str, i: Identity, ov: Overlay, unordered: set[st
             if n >= len(b) or n >= len(t):
                 aligned.append(changed(child, b[n] if n < len(b) else _ABSENT, t[n] if n < len(t) else _ABSENT))
                 continue
-            _walk(b[n], t[n], child, i, trial, unordered, aligned)
+            _walk(b[n], t[n], child, i, trial, unordered, aligned, declared)
         if aligned and len(b) == len(t):
             # Same contents in a different order: say exactly that, never invent field changes.
             ov.commit()
@@ -96,10 +115,10 @@ def _walk(b: Any, t: Any, path: str, i: Identity, ov: Overlay, unordered: set[st
         out.append(changed(path, b, t))
 
 
-def _unordered(path: str, i: Identity, unordered: set[str]) -> bool:
+def _unordered(path: str, i: Identity, unordered: set[str], declared: Iterable[str] | None = None) -> bool:
     """A list is matched as a bag when calibration measured it unordered or the manifest declares it."""
     form = star(path)
-    return form in unordered or (bool(form) and _matches_any(form, i.config.unordered_lists))
+    return form in unordered or matches_list_pattern(form, i.config.unordered_lists if declared is None else declared)
 
 
 def _clone(i: Identity) -> Identity:
@@ -164,6 +183,68 @@ def _unmatched_scalars(b: list, t: list, elem: str, i: Identity) -> ChangedPath:
                        | {("absent", kind_of(x)) for x in t if key(x) in only_t})
 
 
+def record_diff(b: Any, t: Any, i: Identity, ov: Overlay, bags: Bags) -> list[str]:
+    """A database record pair's changed paths, compared as bodies are, under a tentative overlay.
+
+    body_diff commits id bindings as it settles lists; the matcher calls this
+    while trying candidate pairs, so it runs on a copy of the identity seeded
+    with ov, and hands any binding it made back to ov alone. Nothing reaches
+    i until the matcher commits ov.
+    """
+    probe = _clone(i)
+    probe.b2t.update(ov.b2t)
+    probe.t2b.update(ov.t2b)
+    top = Overlay(probe)
+    out = body_diff(b, t, probe, top, set(bags.measured), declared=bags.declared)
+    top.commit()
+    for x, y in probe.b2t.items():
+        if x not in i.b2t and x not in ov.b2t:
+            ov.b2t[x], ov.t2b[y] = y, x
+    i.exhausted = i.exhausted or probe.exhausted
+    return out
+
+
+class _Literal(Identity):
+    """An identity where nothing is generated: both values come from one environment."""
+
+    def is_generated(self, path: str, value: Any) -> bool:
+        return False
+
+
+def literal_record_diff(b: Any, t: Any, config: NormalizeConfig, bags: Bags) -> list[str]:
+    """Changed paths between two states of one record in the same environment, bag lists as bags.
+
+    Identifiers compare literally (as diff_paths does with no overlay).
+    """
+    i = _Literal(config)
+    return body_diff(b, t, i, Overlay(i), set(bags.measured), declared=bags.declared)
+
+
+def leaf_paths(value: Any, bags: Bags, path: str = "") -> list[tuple[str, Any]]:
+    """Every leaf of a record with its path: bag elements as "[*]", ordered elements by index.
+
+    An empty list or object is a leaf of its own.
+    """
+    if isinstance(value, dict) and (value or not path):
+        return [p for k, c in value.items() for p in leaf_paths(c, bags, f"{path}.{k}" if path else str(k))]
+    if isinstance(value, list) and value:
+        bag = bags.is_bag(path)
+        return [p for n, c in enumerate(value) for p in leaf_paths(c, bags, f"{path}[*]" if bag else f"{path}[{n}]")]
+    return [(path, value)]
+
+
+def detect_unordered(
+    b: Any, t: Any, config: NormalizeConfig, fixed: Iterable[str], unordered: set[str],
+    flags: dict[str, bool], *, declared: Iterable[str] | None = None,
+) -> None:
+    """Add to unordered every list in b and t whose order differs while its contents do not.
+
+    b and t are two observations of the same document (a body, a record)
+    from identical runs of one version.
+    """
+    _detect(b, t, "", config, fixed, unordered, flags, declared)
+
+
 def calibrate(
     runs: list[Any], config: NormalizeConfig, fixed: Iterable[str] = (), *, flags: dict[str, bool] | None = None
 ) -> tuple[Noise, set[str]]:
@@ -188,22 +269,22 @@ def calibrate(
 
 def _detect(
     b: Any, t: Any, path: str, config: NormalizeConfig, fixed: Iterable[str], unordered: set[str],
-    flags: dict[str, bool],
+    flags: dict[str, bool], declared: Iterable[str] | None = None,
 ) -> None:
     if isinstance(b, dict) and isinstance(t, dict):
         for key in set(b) & set(t):
-            _detect(b[key], t[key], f"{path}.{key}" if path else str(key), config, fixed, unordered, flags)
+            _detect(b[key], t[key], f"{path}.{key}" if path else str(key), config, fixed, unordered, flags, declared)
     elif isinstance(b, list) and isinstance(t, list):
         if star(path) not in unordered:
             i1, i2 = Identity(config, fixed), Identity(config, fixed)
-            aligned = body_diff(b, t, i1, Overlay(i1), unordered, path)
-            bagged = body_diff(b, t, i2, Overlay(i2), unordered | {star(path)}, path)
+            aligned = body_diff(b, t, i1, Overlay(i1), unordered, path, declared=declared)
+            bagged = body_diff(b, t, i2, Overlay(i2), unordered | {star(path)}, path, declared=declared)
             flags["exhausted"] = flags.get("exhausted", False) or i1.exhausted or i2.exhausted
             if aligned and not bagged:
                 unordered.add(star(path))
         if len(b) == len(t):
             for n, (x, y) in enumerate(zip(b, t)):
-                _detect(x, y, f"{path}[{n}]", config, fixed, unordered, flags)
+                _detect(x, y, f"{path}[{n}]", config, fixed, unordered, flags, declared)
 
 
 def compare_step(

@@ -344,12 +344,24 @@ def run_pipeline(
             samples.add_run(
                 base_obs, target_obs, base_delta, target_delta, comparison_run.base_calls, comparison_run.target_calls
             )
-            instability = samples.measure(manifest.normalize, fixed=fixed)
+            instability = samples.measure(
+                manifest.normalize,
+                fixed=fixed,
+                declared_lists=manifest.database.unordered_lists if manifest.database else None,
+            )
 
         db_diff = None
         if db is not None:
             assert base_delta is not None and target_delta is not None
-            db_diff = db.observer_class.compare_deltas(base_delta, target_delta, manifest.normalize, fixed=fixed)
+            assert manifest.database is not None
+            db_diff = db.observer_class.compare_deltas(
+                base_delta,
+                target_delta,
+                manifest.normalize,
+                fixed=fixed,
+                unordered=instability.database_unordered if instability is not None else None,
+                declared=manifest.database.unordered_lists,
+            )
 
         # Observe outbound calls. One proxy pair per manifest outbound service,
         # paired positionally; compare() takes a single diff, so the per-service
@@ -379,7 +391,10 @@ def run_pipeline(
                         workflow: {str(step): sorted(paths) for step, paths in steps.items()}
                         for workflow, steps in instability.http.items()
                     },
-                    "database": {dataset: sorted(cols) for dataset, cols in instability.database.items()},
+                    "database": {dataset: sorted(paths) for dataset, paths in instability.database.items()},
+                    "database_unordered": {
+                        dataset: sorted(lists) for dataset, lists in instability.database_unordered.items()
+                    },
                     "outbound": {group: sorted(paths) for group, paths in instability.outbound.items()},
                 },
             )
@@ -500,6 +515,12 @@ def _resolve_datasets(manifest: Manifest, handles: RunHandles) -> _DatabaseObser
     if not base_datasets and not target_datasets:
         log.warning(
             "database_observation_empty", reason="no keyed user datasets were discovered in either database"
+        )
+    undiscovered = sorted(set(manifest.database.unordered_lists) - set(base_datasets) - set(target_datasets))
+    if undiscovered:
+        log.warning(
+            "database.unordered_lists names datasets discovery did not find; their entries have no effect",
+            datasets=undiscovered,
         )
     return _DatabaseObservation(observer_class, base_datasets, target_datasets, discovered=True)
 

@@ -13,6 +13,7 @@ from typing import Any, Iterator
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
+from structlog.testing import capture_logs
 
 from ai.classifier import ClassificationResult, ClassifiedFinding
 from ai.intent import ChangeIntent
@@ -969,3 +970,20 @@ def test_seeded_identifiers_are_fixed() -> None:
     fixed = pipeline_module._collect_fixed(_manifest(), seed, seed, [_run({}, {})])
 
     assert fixed == {"33333333-0000-4000-8000-000000000003"}
+
+
+def test_unordered_lists_naming_an_undiscovered_dataset_warn_and_the_rest_reach_the_comparison(
+    patched: _Patched,
+) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    data = _manifest_dict(with_database=True)
+    del data["database"]["observe_datasets"]
+    data["database"]["unordered_lists"] = {"carts": ["tags"], "gone": ["codes"]}
+    observer_class = _discovering_observer({BASE_DSN: ["carts"], TARGET_DSN: ["carts"]})
+
+    with patch.object(pipeline_module, "PostgresObserver", observer_class), capture_logs() as logs:
+        list(run_pipeline(parse_manifest(data)))
+
+    warnings = [e for e in logs if e["log_level"] == "warning" and "unordered_lists" in e["event"]]
+    assert [w["datasets"] for w in warnings] == [["gone"]]
+    assert observer_class.compare_deltas.call_args.kwargs["declared"] == {"carts": ["tags"], "gone": ["codes"]}

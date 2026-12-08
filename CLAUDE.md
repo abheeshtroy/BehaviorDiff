@@ -22,8 +22,9 @@ Calibration (calibration.py, driven by pipeline.py)
   - Runs the workflows N times per version (normalize.calibration_runs, default 3;
     the comparison run counts as the Nth), resetting both versions before each run
   - Measures what varies per HTTP step, per dataset and per outbound endpoint, with the
-    same identity-aware matching as the comparison; base ∪ target. Also finds response
-    lists whose order varies (compared as unordered)
+    same identity-aware matching as the comparison; base ∪ target. Database records are
+    measured per path, not per column. Also finds response and record lists whose order
+    varies (compared as unordered)
   - N=1 = no calibration (rules only); skipped when attached via --base-url/--target-url
     ↓
 Runner (runner.py)
@@ -118,6 +119,8 @@ database:
     - orders
     - payments
     - carts
+  unordered_lists:  # optional; record lists always matched as bags, per dataset
+    carts: ["items"]
 
 outbound:
   services:
