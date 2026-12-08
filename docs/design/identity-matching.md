@@ -83,7 +83,17 @@ Matching runs in four steps:
 ## Surfaces
 
 - **Database:** each version's delta (inserted, deleted, modified records) is
-  matched as above. Findings name the changed columns.
+  matched as above. A record is compared the way a response body is, path by
+  path: a JSON or array column is walked into, so a finding names the field
+  that changed (`meta.status`), and a flat row's paths are its column names.
+  Record lists follow the HTTP rules below: a list is ordered unless
+  calibration shows its order varies between identical runs while its
+  contents don't, or the manifest lists it in `database.unordered_lists` (a
+  mapping of dataset name to record-relative, star-form paths: `{cart_meta:
+  ["meta.tags"]}`). Unordered lists are matched as a bag, both when pairing
+  records and when naming what changed: an element added, removed or changed
+  is named at `[*]` (`meta.tags[*]`). An ordered list whose contents only moved
+  is one `<list>[order]` change.
 - **HTTP:** bodies are compared path by path under the identity rules. A
   response list is ordered unless calibration shows its order varies between
   identical runs while its contents don't, or the manifest lists it in
@@ -99,7 +109,17 @@ Matching runs in four steps:
 Calibration runs each version several times from the same seed and measures
 what varies between identical runs. It uses the same matching, so record or
 list order alone never makes a field look like noise. It also decides which
-response lists are unordered, and measures outbound calls.
+response lists and which record lists (per dataset) are unordered, and
+measures outbound calls.
+
+Database calibration is per path, not per column. Each changed path is
+recorded as the comparison names it: `meta.touched_at`, `meta.tags[*]` for an
+element of an unordered list, `meta.lines[0].at` for an element of an ordered
+list (it keeps its index). One noisy field inside a JSON column marks that
+field alone, so a real change beside it, of the same kind, is still reported.
+A record one run has and another doesn't marks every leaf path it holds, with
+"absent" among its kinds. A database change is excused only when its own path
+was measured.
 
 Calibration only excuses differences of the kind it observed. A value's kind
 is one of absent, null, bool, int, float, string, array or object, where
@@ -112,7 +132,7 @@ kind, or the kinds differ and one version alone was seen switching between
 them. So a field measured as varying text excuses a different text, never the
 field turning into an object or disappearing: a response that becomes a text
 line full of fresh ids is still reported. This applies on every surface:
-HTTP status, headers and bodies, database columns, and outbound calls.
+HTTP status, headers and bodies, database record paths, and outbound calls.
 
 ## Guarantees
 
@@ -135,7 +155,8 @@ These come from information the engine doesn't have, not from shortcuts.
 - Calibration learns only from what it sees. A short list whose order happens to
   repeat across calibration runs is treated as ordered. If the order then
   differs, the finding says "list order changed", which is accurate. Declare
-  such lists in `unordered_lists`.
+  such lists in `normalize.unordered_lists` (responses) or
+  `database.unordered_lists` (records).
 - When several identical new items exist and one of them changed, which one
   changed is unknowable. The finding describes it by its content.
 
@@ -145,8 +166,8 @@ These come from information the engine doesn't have, not from shortcuts.
   matching the one stored and the one sent to the payment provider). Each
   surface is its own scope.
 - Header values that contain IDs. Headers still rely on rules and calibration.
-- Unordered lists nested inside items that are themselves matched as a bag, and
-  JSON arrays inside database columns, compare in order.
+- Unordered lists nested inside items that are themselves matched as a bag
+  compare in order.
 
 ## Where it lives
 
@@ -154,7 +175,7 @@ These come from information the engine doesn't have, not from shortcuts.
 |---|---|
 | Identifiers, one-to-one binding, type-strict path diff | `engine/identity.py` |
 | The matcher (surface-agnostic), fixed-identifier collection | `engine/matching.py` |
-| HTTP bodies: unordered lists, bag matching, "list order changed" | `engine/bodies.py` |
+| Bodies and records: unordered lists, bag matching, "list order changed" | `engine/bodies.py` |
 | Database adapter, `compare_deltas` | `engine/observers/datastore.py` |
 | Outbound adapter, `ProxyObserver.diff` | `engine/observers/proxy.py` |
 | Calibration over all three surfaces | `engine/calibration.py` |
