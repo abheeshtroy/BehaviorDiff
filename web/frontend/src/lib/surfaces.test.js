@@ -68,6 +68,10 @@ describe("datastoreVocabulary", () => {
     expect(datastoreVocabulary("mysql")).toEqual({ dataset: "table", record: "row" });
   });
 
+  it("gives MongoDB its collection/document words", () => {
+    expect(datastoreVocabulary("mongodb")).toEqual({ dataset: "collection", record: "document" });
+  });
+
   it("falls back to the neutral words for an engine it does not know", () => {
     expect(datastoreVocabulary("mongo")).toEqual({ dataset: "dataset", record: "record" });
     expect(datastoreVocabulary(undefined)).toEqual({ dataset: "dataset", record: "record" });
@@ -82,6 +86,12 @@ describe("findingSummary", () => {
     expect(findingSummary(database("record deleted from carts", "mysql"))).toBe("row deleted from carts");
     expect(findingSummary(database("record modified in orders (key={'id': 1})", "postgres")))
       .toBe("row modified in orders (key={'id': 1})");
+  });
+
+  it("shows MongoDB's database findings in documents, badged MongoDB", () => {
+    expect(findingSummary(database("record inserted into orders_events", "mongodb")))
+      .toBe("document inserted into orders_events");
+    expect(categoryBadgeLabel({ category: "database", database_type: "mongodb" })).toBe("MongoDB");
   });
 
   it("keeps the neutral word for an engine without a vocabulary entry", () => {
