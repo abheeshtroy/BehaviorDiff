@@ -2,8 +2,9 @@
 
 A value is an *identifier* when it looks like a UUID, sits at a path the
 manifest lists in uuid_fields (which is how identifiers that don't look like
-UUIDs, such as "ord_8f3k2", are declared), or is a value kind a datastore
-observer registered as an identifier. An identifier is either:
+UUIDs, such as "ord_8f3k2", are declared), has the run's adapter's identifier
+shape (DatastoreAdapter.identifier_pattern; none by default), or is a value
+kind a datastore observer registered as an identifier. An identifier is either:
 
   fixed      known to be the same in both environments (in the shared seed,
              repeated in every run of a version, or held by both sides).
@@ -233,7 +234,11 @@ class Identity:
             return True
         if not isinstance(value, str):
             return False
-        return bool(UUID_RE.match(value) or _matches_any(path, self.config.uuid_fields))
+        if UUID_RE.match(value) or _matches_any(path, self.config.uuid_fields):
+            return True
+        # The run's adapter's identifier shape, if it has one (NormalizeConfig.identifier_pattern).
+        pattern = self.config.identifier_pattern
+        return pattern is not None and bool(pattern.match(value))
 
     def is_generated(self, path: str, value: Any) -> bool:
         return self.is_identifier(path, value) and value not in self.fixed

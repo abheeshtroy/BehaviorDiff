@@ -18,12 +18,35 @@ export const NOTICE_TEXT = {
       "Matching gave up on a very large, highly symmetric structure, so some of these findings " +
       "may not be real differences. Treat them as leads to check, not as fact.",
   },
+  dataset_never_seen: {
+    title: "Some named datasets were never there",
+    text:
+      "observe_datasets names datasets that neither version had at any point of the run, so " +
+      "nothing was observed in them. Check the names for typos.",
+  },
+  unobserved_collection: {
+    title: "Some collections are not observed",
+    text:
+      "The database holds views or time-series collections, which are not observed: a change " +
+      "behind them shows only through the collections they read from, if those are observed.",
+  },
+  unobserved_database_written: {
+    title: "The app wrote to a database this run does not observe",
+    text:
+      "After the workflows ran, databases other than the observed one held data, so changes " +
+      "there are not compared.",
+  },
 };
 
-/** The notices on a run's result, each with a title and text; unknown codes are shown as they are. */
+/**
+ * The notices on a run's result, each with a title and text; unknown codes are
+ * shown as they are. A notice about particular datasets or databases names them
+ * (result.notice_subjects) at the end of its text.
+ */
 export function runNotices(result) {
-  return (result?.notices ?? []).map((code) => ({
-    code,
-    ...(NOTICE_TEXT[code] ?? { title: "Notice", text: code }),
-  }));
+  return (result?.notices ?? []).map((code) => {
+    const { title, text } = NOTICE_TEXT[code] ?? { title: "Notice", text: code };
+    const subjects = result?.notice_subjects?.[code] ?? [];
+    return { code, title, text: subjects.length ? `${text} (${subjects.join(", ")})` : text };
+  });
 }

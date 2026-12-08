@@ -9,6 +9,22 @@ describe("runNotices", () => {
     expect(notices[1].title).toBe("Some findings may not be real");
   });
 
+  it("names the datasets or databases a notice is about", () => {
+    const [notice] = runNotices({
+      notices: ["unobserved_database_written"],
+      notice_subjects: { unobserved_database_written: ["audit", "shop"] },
+    });
+    expect(notice.title).toBe("The app wrote to a database this run does not observe");
+    expect(notice.text).toMatch(/\(audit, shop\)$/);
+  });
+
+  it("has words for every notice the engine raises about the database surface", () => {
+    const codes = ["dataset_never_seen", "unobserved_collection", "unobserved_database_written"];
+    for (const notice of runNotices({ notices: codes })) {
+      expect(notice.title).not.toBe("Notice");
+    }
+  });
+
   it("shows an unknown code as it is rather than dropping it", () => {
     expect(runNotices({ notices: ["something_new"] })).toEqual([
       { code: "something_new", title: "Notice", text: "something_new" },
