@@ -8,7 +8,11 @@
 #
 # Guards: unordered-list detection for database records. Calibration finds
 # that meta.tags reorders while its contents hold and compares it as a bag,
-# so the finding names the one missing element, meta.tags[*].
+# so the finding names the one missing element, meta.tags[*]. The engine
+# before this compared the list by position and marked the whole meta column
+# as noise; it still reported the case, but only because the kind rule never
+# excuses a string turning absent, and it named an arbitrary index
+# (meta.tags[3]) rather than the missing element.
 app:
   name: shop-api
   start: uvicorn app.main:app --host 0.0.0.0 --port 8000
