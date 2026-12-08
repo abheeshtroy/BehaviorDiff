@@ -50,7 +50,7 @@ from pydantic import BaseModel, Field
 
 from engine.manifest import NormalizeConfig
 from engine.bodies import calibrate, detect_unordered, leaf_paths
-from engine.identity import Identity, Noise, Overlay, diff_paths, kind_of, record_kinds
+from engine.identity import Identity, Noise, Overlay, diff_paths, kind_of, record_kinds, strictly_equal
 from engine.observers.datastore import DBDiff, dataset_bags, match_deltas
 from engine.observers.http import HttpObservation
 from engine.observers.proxy import OutboundCall, unstable_call_paths
@@ -206,7 +206,7 @@ def unordered_record_lists(
                 ds, kind, rec_b = b.payload
                 _, _, rec_t = t.payload
                 vb, vt = _record_value(kind, rec_b), _record_value(kind, rec_t)
-                if vb != vt:
+                if not strictly_equal(vb, vt):
                     detect_unordered(vb, vt, config, fixed, found.setdefault(ds, set()), flags,
                                      declared=tuple(declared.get(ds, ())))
         if sum(len(v) for v in found.values()) == before:

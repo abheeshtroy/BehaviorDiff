@@ -213,3 +213,18 @@ def test_outbound_calls_are_measured_per_service_and_endpoint() -> None:
     measured = samples.measure(NormalizeConfig())
 
     assert measured.outbound == {"payments POST /v1/charges": {"body.nonce"}}
+
+
+def test_a_record_list_reordered_with_values_python_calls_equal_is_measured_as_unordered() -> None:
+    # [True, 1] and [1, True] are == in Python, but not the same list type for
+    # type: the gate that sends a pair of records to list-order detection is
+    # type-strict, so this one is detected as an unordered list, not missed.
+    samples = CalibrationSamples()
+    for tags in ([True, 1], [1, True], [True, 1]):
+        delta = _delta(inserted=[{"id": 1, "tags": tags}])
+        samples.add_run([], [], delta, delta)
+
+    measured = samples.measure(NormalizeConfig())
+
+    assert measured.database_unordered == {"orders": {"tags"}}
+    assert measured.database == {}

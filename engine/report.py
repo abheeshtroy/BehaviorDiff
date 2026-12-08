@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.datastores.registry import adapter_names, get_adapter
+from engine.identity import strictly_equal
 
 
 _SENSITIVE_KEY = re.compile(
@@ -96,7 +97,7 @@ def _diff_rows(base: Any, target: Any, path: tuple[str, ...] = ()) -> list[tuple
             else:
                 rows.extend(_diff_rows(base[index], target[index], item_path))
         return rows
-    return [(_path(path), "changed", base, target)] if base != target else []
+    return [] if strictly_equal(base, target) else [(_path(path), "changed", base, target)]
 
 
 def _value(value: Any) -> str:

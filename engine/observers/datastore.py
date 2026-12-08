@@ -33,7 +33,7 @@ from typing import Any, Iterable, Mapping
 import structlog
 from pydantic import BaseModel, Field
 
-from engine.identity import _ABSENT, KINDS, ChangedPath, Identity, diff_paths, kinds_at
+from engine.identity import _ABSENT, KINDS, ChangedPath, Identity, diff_paths, kinds_at, strictly_equal
 from engine.manifest import NormalizeConfig
 from engine.bodies import literal_record_diff
 from engine.matching import Bags, Item, Match, has_list, changed_paths, match_items
@@ -440,7 +440,7 @@ def _diff_dataset(
             after=after_by_key[key],
         )
         for key in common_keys
-        if before_by_key[key] != after_by_key[key]
+        if not strictly_equal(before_by_key[key], after_by_key[key])
     ]
     return DatasetDiff(inserted=inserted, deleted=deleted, modified=modified)
 

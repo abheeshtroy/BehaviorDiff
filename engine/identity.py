@@ -220,6 +220,21 @@ def same_value(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
+def strictly_equal(a: Any, b: Any) -> bool:
+    """Deep same_value: whether two observed values are the same, type for type.
+
+    A bool is not an int and an int is not a float, at any depth. A dict's key
+    order never matters; a list's order does. Python's == says True == 1 and
+    1 == 1.0, which would hide a value whose type alone changed; every "did
+    this observed value change" decision goes through here instead.
+    """
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(strictly_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(strictly_equal(x, y) for x, y in zip(a, b))
+    return same_value(a, b)
+
+
 def diff_paths(base: Any, target: Any, i: Identity, ov: Overlay | None, path: str = "") -> list[str]:
     """Paths where base and target differ. Dict key order never matters; list position does.
 

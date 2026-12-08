@@ -138,3 +138,11 @@ def test_sanitized_json_and_document_output_are_deterministic(tmp_path):
 def test_report_renders_an_expected_error():
     report = render_report({"error": "Docker is unavailable"})
     assert "Run could not complete" in report and "Docker is unavailable" in report
+
+
+def test_evidence_rows_show_a_value_whose_type_alone_changed() -> None:
+    from engine.report import _diff_rows
+
+    assert _diff_rows({"value": True}, {"value": 1}) == [("value", "changed", True, 1)]
+    assert _diff_rows({"value": [2]}, {"value": [2.0]}) == [("value[0]", "changed", 2, 2.0)]
+    assert _diff_rows({"value": 2, "on": True}, {"on": True, "value": 2}) == []
