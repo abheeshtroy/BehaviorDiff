@@ -1,10 +1,10 @@
 # BehaviorDiff
 
-A change-aware differential testing engine. Runs two versions of an application under identical conditions, executes behavioral workflows against both, and compares a configured observation surface — HTTP responses, database state (Postgres or MySQL), outbound HTTP calls, logs, and latency.
+A change-aware differential testing engine. Runs two versions of an application under identical conditions, executes behavioral workflows against both, and compares a configured observation surface — HTTP responses, database state (Postgres, MySQL or MongoDB), outbound HTTP calls, logs, and latency.
 
 ## Architecture
 
-The engine is framework-agnostic. Any app that runs in Docker, speaks HTTP, and uses Postgres or MySQL works. The manifest defines everything the engine needs to know about the app.
+The engine is framework-agnostic. Any app that runs in Docker, speaks HTTP, and uses Postgres, MySQL or MongoDB works. The manifest defines everything the engine needs to know about the app.
 
 ```
 CLI / Web API
@@ -37,7 +37,7 @@ Observers (observers/)
   - http.py: captures request/response pairs
   - datastore.py: shared Snapshot/DBDiff models, diff, and the database adapter for the
     matcher (compare_deltas; pure, engine-agnostic)
-  - postgres.py / mysql.py: snapshot selected datasets before/after each workflow (see CONTRIBUTING.md to add another)
+  - postgres.py / mysql.py / mongodb.py: snapshot selected datasets before/after each workflow (see CONTRIBUTING.md to add another)
   - proxy.py: intercepts and records outbound HTTP calls; the outbound adapter (ProxyObserver.diff)
     ↓
 Identity-aware matching (identity.py, matching.py, bodies.py; docs/design/identity-matching.md)
@@ -75,7 +75,7 @@ table), a **record** is one item (a row), and its **key fields** identify it
 (the primary key columns) — `Snapshot.datasets`, `DatasetDiff`,
 `RecordChange.key`, `observe_datasets`. SQL text inside an observer still
 speaks SQL. Users see their engine's native words in the dashboard (table/row
-for Postgres and MySQL), via the label map in web/frontend/src/lib/surfaces.js.
+for Postgres and MySQL, collection/document for MongoDB), via the label map in web/frontend/src/lib/surfaces.js.
 
 ## Key design decisions
 
@@ -117,7 +117,8 @@ app:
   dockerfile: Dockerfile  # optional, defaults to Dockerfile
 
 database:
-  type: postgres  # or mysql; any name in engine/datastores/registry.py
+  type: postgres  # or mysql, mongodb; any name in engine/datastores/registry.py
+  name: behaviordiff  # optional; only adapters that accept another name (mongodb)
   image: postgres:16-alpine  # optional; defaults to the adapter's default image
   seed: seed.sql
   observe_datasets:  # optional; omit to observe every keyed user dataset

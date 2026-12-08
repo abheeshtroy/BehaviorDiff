@@ -4,10 +4,12 @@
 
 Every database the engine runs is one **adapter**: a module in
 `engine/datastores/` implementing `DatastoreAdapter` (`engine/datastores/base.py`),
-plus the **observer** it returns, in `engine/observers/`. Postgres and MySQL are
-both built this way, so use them as the reference
+plus the **observer** it returns, in `engine/observers/`. Postgres, MySQL and
+MongoDB are all built this way, so use them as the reference
 (`engine/datastores/postgres.py` + `engine/observers/postgres.py`,
-`engine/datastores/mysql.py` + `engine/observers/mysql.py`). Nothing else in
+`engine/datastores/mysql.py` + `engine/observers/mysql.py`,
+`engine/datastores/mongodb.py` + `engine/observers/mongodb.py` for a document
+store). Nothing else in
 the engine names a database: the orchestrator, the pipeline, the manifest, the
 report, the CLI and the benchmark look the adapter up by `database.type` in
 `engine/datastores/registry.py`, and `tests/test_datastore_boundary.py` fails if
@@ -36,6 +38,15 @@ returns, which the orchestrator hands back to every other call.
 | `host_dsn(instance)` | The connection string the engine, on the host, observes it through. |
 | `observer(dsn)` | The `DatastoreObserver` for a dsn, used for orchestrated and attached (`--base-db-dsn`) runs alike. |
 | `validate_dsn(dsn)` | Raise `DatastoreDsnError` for a dsn that can't be this database, so attach mode fails with a clear message before the run. |
+
+Optional hooks, each with a default an adapter that has no use for it leaves alone:
+
+| Hook | Default | What it is for |
+|---|---|---|
+| `app_mounts(instance)` | none | (above) |
+| `validate_database_name(name)` | accepts only `"behaviordiff"` | Whether the adapter can run a database of another name (the manifest's `database.name`, passed to `provision` as `ctx.database_name`). Raise `ValueError` with the reason; the manifest reports it. MongoDB accepts any valid name; Postgres and MySQL refuse any other. |
+| `identifier_pattern()` | `None` | A shape of plain string that is an identifier in a run on this database (MongoDB: 24 lowercase hex digits, an ObjectId as a response or an outbound body carries it). Add one only for your own generated ids: with `calibration_runs` 1, every value of the shape that isn't in the seed is treated as a generated id, so a real change in such a value could be bound away. |
+| `run_notices(dsn)` | `{}` | What the database holds that the run did not observe, as notice code -> names, called for each version after the comparison run's workflows. Each code needs words in `NOTICE_MESSAGES` (`engine/comparator.py`) and `NOTICE_TEXT` (`web/frontend/src/lib/notices.js`). MongoDB reports views and time-series collections (`unobserved_collection`) and other databases holding data (`unobserved_database_written`). |
 
 New members are only ever added as optional hooks with a default, so an
 existing adapter never breaks. A database that runs as one server container
@@ -79,6 +90,22 @@ per version can reuse `engine/datastores/_server.py` (`start_server_container`,
    type-strict, so a driver that hands back `1` for one version and `True`
    for the other reports a difference.
 
+   A database with value types of its own (an ObjectId, a 64-bit integer)
+   converts each at read time to a Python type that keeps it apart, and
+   registers it with `engine.identity.register_value_kind`: its kind name
+   (what `kind_of` returns, checked before the builtin kinds it may extend),
+   its tagged form in a saved run (`{"$oid": ...}`, so evidence shows the
+   kind), and whether every value of it is an identifier. See
+   `engine/observers/mongodb.py`. A key value may be anything hashable or a
+   nested document or list: `_key_tuple` in `engine/observers/datastore.py`
+   tags each with its kind, so `true` and `1` are different keys.
+
+   When the manifest names no datasets, the pipeline lists them again after
+   the workflows, so a dataset the app creates on its first write is observed
+   against an empty before. A named dataset neither version ever had raises
+   the `dataset_never_seen` notice, so an engine that reads a missing dataset
+   as empty never observes nothing in silence.
+
 2. **Adapter.** Create `engine/datastores/<name>.py` implementing the
    contract above, and add one line for it to `_BUILTIN` in
    `engine/datastores/registry.py`. That is the only list of datastores:
@@ -115,6 +142,7 @@ per version can reuse `engine/datastores/_server.py` (`start_server_container`,
 |---|---|
 | `postgres` | `postgres:16-alpine` (default), `postgres:13-alpine` (case 34; 13 is the oldest accepted) |
 | `mysql` | `mysql:8.4` (default), `mariadb:11.4` (case 33) |
+| `mongodb` | `mongo:8.0` (default), `mongo:7.0` (case 48) |
 
 Set another with `database.image`. Other images of the same database may
 work, but are untested.
