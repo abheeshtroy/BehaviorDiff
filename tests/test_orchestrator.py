@@ -15,6 +15,8 @@ import pytest
 import yaml
 
 from engine import orchestrator as orch_module
+from engine.datastores import mysql as mysql_adapter
+from engine.datastores import postgres as pg_adapter
 from engine.manifest import Manifest, load_manifest, parse_manifest
 from engine.observers.proxy import ProxyObserverError
 from engine.orchestrator import Orchestrator, OrchestratorError, RunHandles
@@ -71,15 +73,15 @@ def _mock_psycopg_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = MagicMock()
     conn.__enter__.return_value = conn
     conn.__exit__.return_value = False
-    monkeypatch.setattr(orch_module.psycopg, "connect", MagicMock(return_value=conn))
+    monkeypatch.setattr(pg_adapter.psycopg, "connect", MagicMock(return_value=conn))
 
 
 def _quiet_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(orch_module.time, "sleep", lambda *_: None)
     monkeypatch.setattr(orch_module, "_HEALTHCHECK_TIMEOUT_S", 0.05)
     monkeypatch.setattr(orch_module, "_HEALTHCHECK_INTERVAL_S", 0.0)
-    monkeypatch.setattr(orch_module, "_POSTGRES_READY_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(orch_module, "_POSTGRES_READY_INTERVAL_S", 0.0)
+    monkeypatch.setattr(pg_adapter, "_POSTGRES_READY_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(pg_adapter, "_POSTGRES_READY_INTERVAL_S", 0.0)
 
 
 class TestHappyPath:
@@ -195,7 +197,7 @@ class TestHappyPath:
 
         monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
         connect_mock = MagicMock()
-        monkeypatch.setattr(orch_module.psycopg, "connect", connect_mock)
+        monkeypatch.setattr(pg_adapter.psycopg, "connect", connect_mock)
         monkeypatch.setattr(orch_module.httpx, "get", MagicMock(return_value=MagicMock(status_code=200)))
         _quiet_waits(monkeypatch)
 
@@ -244,7 +246,7 @@ class TestFailureModes:
         orch = Orchestrator(manifest, docker_client=client)
         monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
         monkeypatch.setattr(
-            orch_module.psycopg, "connect", MagicMock(side_effect=psycopg.OperationalError("connection refused"))
+            pg_adapter.psycopg, "connect", MagicMock(side_effect=psycopg.OperationalError("connection refused"))
         )
         _quiet_waits(monkeypatch)
 
@@ -345,7 +347,7 @@ class TestSeedResolution:
         conn = MagicMock()
         conn.__enter__.return_value = conn
         conn.__exit__.return_value = False
-        monkeypatch.setattr(orch_module.psycopg, "connect", MagicMock(return_value=conn))
+        monkeypatch.setattr(pg_adapter.psycopg, "connect", MagicMock(return_value=conn))
         monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
         monkeypatch.setattr(orch_module.httpx, "get", MagicMock(return_value=MagicMock(status_code=200)))
         _quiet_waits(monkeypatch)
@@ -631,7 +633,7 @@ def _mock_pymysql(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, MagicMock
     conn.__exit__.return_value = False
     conn.cursor.return_value = cursor
     connect = MagicMock(return_value=conn)
-    monkeypatch.setattr(orch_module.pymysql, "connect", connect)
+    monkeypatch.setattr(mysql_adapter.pymysql, "connect", connect)
     return connect, cursor
 
 
@@ -648,12 +650,12 @@ def _start_mysql_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> tuple[Ma
     )
     monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
     psycopg_connect = MagicMock(side_effect=AssertionError("postgres must not be touched for a mysql run"))
-    monkeypatch.setattr(orch_module.psycopg, "connect", psycopg_connect)
+    monkeypatch.setattr(pg_adapter.psycopg, "connect", psycopg_connect)
     connect, cursor = _mock_pymysql(monkeypatch)
     monkeypatch.setattr(orch_module.httpx, "get", MagicMock(return_value=MagicMock(status_code=200)))
     _quiet_waits(monkeypatch)
-    monkeypatch.setattr(orch_module, "_MYSQL_READY_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(orch_module, "_MYSQL_READY_INTERVAL_S", 0.0)
+    monkeypatch.setattr(mysql_adapter, "_MYSQL_READY_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(mysql_adapter, "_MYSQL_READY_INTERVAL_S", 0.0)
 
     handles = Orchestrator(_mysql_manifest(), docker_client=client).start()
     return client, connect, cursor, handles
@@ -685,7 +687,7 @@ class TestDatabaseTypeDispatch:
         seed_calls = [c for c in connect.call_args_list if "client_flag" in c.kwargs]
         assert len(seed_calls) == 2  # once per version
         for call in seed_calls:
-            assert call.kwargs["client_flag"] & orch_module.pymysql.constants.CLIENT.MULTI_STATEMENTS
+            assert call.kwargs["client_flag"] & mysql_adapter.pymysql.constants.CLIENT.MULTI_STATEMENTS
             assert call.kwargs["autocommit"] is True
         seed_sql = (tmp_path / "seed.sql").read_text()
         assert [c.args[0] for c in cursor.execute.call_args_list].count(seed_sql) == 2
@@ -711,7 +713,7 @@ class TestDatabaseTypeDispatch:
         client = _make_client([_make_container("my-base", 3306, 33306), _make_container("my-target", 3306, 33307)])
         monkeypatch.setattr(orch_module.subprocess, "run", MagicMock(return_value=MagicMock(returncode=0)))
         _connect, cursor = _mock_pymysql(monkeypatch)
-        cursor.nextset.side_effect = orch_module.pymysql.err.ProgrammingError(1146, "Table 'missing' doesn't exist")
+        cursor.nextset.side_effect = mysql_adapter.pymysql.err.ProgrammingError(1146, "Table 'missing' doesn't exist")
         _quiet_waits(monkeypatch)
 
         with pytest.raises(OrchestratorError, match="failed to run seed SQL .* for base: .*missing"):
@@ -722,13 +724,13 @@ class TestDatabaseTypeDispatch:
         (tmp_path / "seed.sql").write_text("SELECT 1;")
         client = _make_client([_make_container("my-base", 3306, 33306), _make_container("my-target", 3306, 33307)])
         monkeypatch.setattr(
-            orch_module.pymysql,
+            mysql_adapter.pymysql,
             "connect",
-            MagicMock(side_effect=orch_module.pymysql.err.OperationalError(2003, "connection refused")),
+            MagicMock(side_effect=mysql_adapter.pymysql.err.OperationalError(2003, "connection refused")),
         )
         _quiet_waits(monkeypatch)
-        monkeypatch.setattr(orch_module, "_MYSQL_READY_TIMEOUT_S", 0.05)
-        monkeypatch.setattr(orch_module, "_MYSQL_READY_INTERVAL_S", 0.0)
+        monkeypatch.setattr(mysql_adapter, "_MYSQL_READY_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(mysql_adapter, "_MYSQL_READY_INTERVAL_S", 0.0)
 
         with pytest.raises(OrchestratorError, match="base mysql did not become ready"):
             Orchestrator(_mysql_manifest(), docker_client=client).start()
@@ -776,7 +778,7 @@ class TestReset:
         conn.__enter__.return_value = conn
         conn.__exit__.return_value = False
         connect = MagicMock(return_value=conn)
-        monkeypatch.setattr(orch_module.psycopg, "connect", connect)
+        monkeypatch.setattr(pg_adapter.psycopg, "connect", connect)
         monkeypatch.setattr(orch_module.httpx, "get", MagicMock(return_value=MagicMock(status_code=200)))
         _quiet_waits(monkeypatch)
         orch.start()
@@ -844,7 +846,7 @@ class TestReset:
             ),
         )
         orch.start()
-        connect = orch_module.pymysql.connect
+        connect = mysql_adapter.pymysql.connect
         cursor = connect.return_value.cursor.return_value
         connect.reset_mock()
         cursor.execute.reset_mock()

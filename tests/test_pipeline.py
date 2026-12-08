@@ -9,6 +9,7 @@ test here needs a daemon, a database, a network, or an API key.
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack, contextmanager
 from typing import Any, Iterator
 from unittest.mock import ANY, MagicMock, patch
 
@@ -19,12 +20,28 @@ from ai.classifier import ClassificationResult, ClassifiedFinding
 from ai.intent import ChangeIntent
 from ai.workflow_gen import ProposedWorkflow, WorkflowProposal
 from engine import pipeline as pipeline_module
+from engine.datastores import mysql as mysql_adapter
+from engine.datastores import postgres as pg_adapter
 from engine.comparator import ComparisonMetadata, ComparisonResult, Finding, NoiseSummary
 from engine.manifest import Manifest, parse_manifest
 from engine.observers.proxy import OutboundCall
 from engine.orchestrator import OrchestratorError, RunHandles
 from engine.pipeline import RunEvent, run_pipeline
 from engine.runner import ResponseCapture, RunnerError, StepResult, WorkflowResult
+
+
+@contextmanager
+def _patch_observer(observer_class: Any, adapter_module: Any = pg_adapter, name: str = "PostgresObserver") -> Iterator[None]:
+    """Stand observer_class in for the datastore observer the pipeline uses.
+
+    The pipeline gets observer instances from the adapter (which builds them
+    from its module's observer class) and calls the shared diff and
+    compare_deltas through DatastoreObserver, so both are patched.
+    """
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(adapter_module, name, observer_class))
+        stack.enter_context(patch.object(pipeline_module, "DatastoreObserver", observer_class))
+        yield
 
 BASE_URL = "http://base.local"
 TARGET_URL = "http://target.local"
@@ -220,7 +237,7 @@ def test_postgres_is_observed_before_and_after_the_workflows(patched: _Patched) 
     patched.orchestrator.start.return_value = _handles(with_dsns=True)
     observer_class = MagicMock()
 
-    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+    with _patch_observer(observer_class):
         events = list(run_pipeline(_manifest(with_database=True)))
 
     assert _stages(events) == [
@@ -253,8 +270,8 @@ def test_a_mysql_manifest_is_observed_by_the_mysql_observer(patched: _Patched) -
     data["database"]["type"] = "mysql"
 
     with (
-        patch.object(pipeline_module, "MySQLObserver", mysql_class),
-        patch.object(pipeline_module, "PostgresObserver", postgres_class),
+        _patch_observer(mysql_class, mysql_adapter, "MySQLObserver"),
+        patch.object(pg_adapter, "PostgresObserver", postgres_class),
     ):
         list(run_pipeline(parse_manifest(data)))
 
@@ -651,7 +668,7 @@ def test_direct_mode_skips_orchestration_entirely(patched: _Patched) -> None:
 def test_direct_mode_passes_the_given_dsns_through(patched: _Patched) -> None:
     observer_class = MagicMock()
 
-    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+    with _patch_observer(observer_class):
         events = list(
             run_pipeline(
                 _manifest(with_database=True),
@@ -785,7 +802,7 @@ def test_calibration_observes_the_database_on_every_run(patched: _Patched) -> No
     observer_class = MagicMock()
     observer_class.diff.return_value = pipeline_module.DBDiff(datasets={})
 
-    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+    with _patch_observer(observer_class):
         list(run_pipeline(_manifest(with_database=True, calibration_runs=3)))
 
     # Before and after (settled), per version, per run.
@@ -856,7 +873,7 @@ def test_a_write_landing_after_the_workflow_returns_is_captured(patched: _Patche
     data = _manifest_dict(with_database=True)
     data["database"].update({"observe_datasets": ["jobs"], "settle_timeout": 3.0, "settle_interval": 0.2})
 
-    with patch.object(pipeline_module, "PostgresObserver", _LiveDataset):
+    with _patch_observer(_LiveDataset):
         list(run_pipeline(parse_manifest(data)))
     late_write.join()
 
@@ -887,7 +904,7 @@ def test_a_manifest_without_observe_datasets_observes_every_discovered_dataset(p
     del data["database"]["observe_datasets"]
     observer_class = _discovering_observer({BASE_DSN: ["carts", "orders"], TARGET_DSN: ["carts", "orders"]})
 
-    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+    with _patch_observer(observer_class):
         events = list(run_pipeline(parse_manifest(data)))
 
     before = [e for e in events if e.stage == "observing_database"][0]
@@ -908,7 +925,7 @@ def test_each_version_snapshots_only_the_datasets_it_has(patched: _Patched) -> N
         return instance
 
     observer_class = MagicMock(side_effect=make)
-    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+    with _patch_observer(observer_class):
         events = list(run_pipeline(parse_manifest(data)))
 
     assert instances[BASE_DSN].snapshot.call_args.args[0] == ["orders"]
@@ -922,7 +939,7 @@ def test_listed_datasets_are_used_as_given_without_discovery(patched: _Patched) 
     patched.orchestrator.start.return_value = _handles(with_dsns=True)
     observer_class = MagicMock()
 
-    with patch.object(pipeline_module, "PostgresObserver", observer_class):
+    with _patch_observer(observer_class):
         events = list(run_pipeline(_manifest(with_database=True)))
 
     observer_class.return_value.discover_datasets.assert_not_called()
@@ -981,7 +998,7 @@ def test_unordered_lists_naming_an_undiscovered_dataset_warn_and_the_rest_reach_
     data["database"]["unordered_lists"] = {"carts": ["tags"], "gone": ["codes"]}
     observer_class = _discovering_observer({BASE_DSN: ["carts"], TARGET_DSN: ["carts"]})
 
-    with patch.object(pipeline_module, "PostgresObserver", observer_class), capture_logs() as logs:
+    with _patch_observer(observer_class), capture_logs() as logs:
         list(run_pipeline(parse_manifest(data)))
 
     warnings = [e for e in logs if e["log_level"] == "warning" and "unordered_lists" in e["event"]]

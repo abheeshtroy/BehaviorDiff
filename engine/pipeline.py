@@ -63,12 +63,12 @@ from ai.workflow_gen import (
 )
 from engine.calibration import CalibrationSamples, MeasuredInstability
 from engine.comparator import compare
+from engine.datastores.base import DatastoreAdapter
+from engine.datastores.registry import get_adapter
 from engine.manifest import Manifest, NormalizeConfig
 from engine.matching import document_identifiers, fixed_from_identifiers
 from engine.observers.http import HttpObservation, HttpObserver
 from engine.observers.datastore import DatastoreObserver, DBDiff, Snapshot
-from engine.observers.mysql import MySQLObserver
-from engine.observers.postgres import PostgresObserver
 from engine.observers.proxy import OutboundCall, OutboundCallDiff, ProxyObserver, call_items
 from engine.orchestrator import Orchestrator, OrchestratorError, RunHandles
 from engine.runner import RunnerError, WorkflowResult, run_workflows
@@ -104,15 +104,6 @@ class RunEvent(BaseModel):
 
 def _event(stage: str, message: str, data: dict[str, Any] | None = None) -> RunEvent:
     return RunEvent(stage=stage, message=message, timestamp=time.time(), data=data)
-
-
-def _datastore_observer(db_type: str) -> type[DatastoreObserver]:
-    """The observer class that reads manifest.database.type's datastore."""
-    if db_type == "postgres":
-        return PostgresObserver
-    if db_type == "mysql":
-        return MySQLObserver
-    raise ValueError(f"no datastore observer for database type {db_type!r}")
 
 
 def run_pipeline(
@@ -267,8 +258,8 @@ def run_pipeline(
                     "database_type": manifest.database.type,
                 },
             )
-            base_db_before = db.observer_class(handles.base_database_dsn).snapshot(db.base_datasets)
-            target_db_before = db.observer_class(handles.target_database_dsn).snapshot(db.target_datasets)
+            base_db_before = db.adapter.observer(handles.base_database_dsn).snapshot(db.base_datasets)
+            target_db_before = db.adapter.observer(handles.target_database_dsn).snapshot(db.target_datasets)
 
         # Run workflows. One shared client across all of them, the same way
         # run_workflows would if it were handed the whole list at once; the
@@ -325,10 +316,10 @@ def run_pipeline(
                     "database_type": manifest.database.type,
                 },
             )
-            base_db_after = _settled(db.observer_class(handles.base_database_dsn), db.base_datasets, manifest)
-            target_db_after = _settled(db.observer_class(handles.target_database_dsn), db.target_datasets, manifest)
-            base_delta = db.observer_class.diff(base_db_before, base_db_after)
-            target_delta = db.observer_class.diff(target_db_before, target_db_after)
+            base_db_after = _settled(db.adapter.observer(handles.base_database_dsn), db.base_datasets, manifest)
+            target_db_after = _settled(db.adapter.observer(handles.target_database_dsn), db.target_datasets, manifest)
+            base_delta = DatastoreObserver.diff(base_db_before, base_db_after)
+            target_delta = DatastoreObserver.diff(target_db_before, target_db_after)
         observed_runs.append(
             _RunObservation(base_obs, target_obs, base_delta, target_delta, *_recorded_calls(handles))
         )
@@ -354,7 +345,7 @@ def run_pipeline(
         if db is not None:
             assert base_delta is not None and target_delta is not None
             assert manifest.database is not None
-            db_diff = db.observer_class.compare_deltas(
+            db_diff = DatastoreObserver.compare_deltas(
                 base_delta,
                 target_delta,
                 manifest.normalize,
@@ -481,9 +472,9 @@ def run_pipeline(
 
 @dataclass(frozen=True)
 class _DatabaseObservation:
-    """Which observer reads the database, and which datasets each version observes."""
+    """Which adapter reads the database, and which datasets each version observes."""
 
-    observer_class: type[DatastoreObserver]
+    adapter: DatastoreAdapter
     base_datasets: list[str]
     target_datasets: list[str]
     # True when the manifest named no datasets and these were discovered.
@@ -505,13 +496,13 @@ def _resolve_datasets(manifest: Manifest, handles: RunHandles) -> _DatabaseObser
     mid-run are not discovered.
     """
     assert manifest.database is not None
-    observer_class = _datastore_observer(manifest.database.type)
+    adapter = get_adapter(manifest.database.type)
     if manifest.database.observe_datasets:
         datasets = list(manifest.database.observe_datasets)
-        return _DatabaseObservation(observer_class, datasets, datasets, discovered=False)
+        return _DatabaseObservation(adapter, datasets, datasets, discovered=False)
 
-    base_datasets = observer_class(handles.base_database_dsn).discover_datasets()
-    target_datasets = observer_class(handles.target_database_dsn).discover_datasets()
+    base_datasets = adapter.observer(handles.base_database_dsn).discover_datasets()
+    target_datasets = adapter.observer(handles.target_database_dsn).discover_datasets()
     if not base_datasets and not target_datasets:
         log.warning(
             "database_observation_empty", reason="no keyed user datasets were discovered in either database"
@@ -522,7 +513,7 @@ def _resolve_datasets(manifest: Manifest, handles: RunHandles) -> _DatabaseObser
             "database.unordered_lists names datasets discovery did not find; their entries have no effect",
             datasets=undiscovered,
         )
-    return _DatabaseObservation(observer_class, base_datasets, target_datasets, discovered=True)
+    return _DatabaseObservation(adapter, base_datasets, target_datasets, discovered=True)
 
 
 @dataclass(frozen=True)
@@ -598,8 +589,8 @@ def _observe_once(
     when db is given, each version's database delta.
     """
     if db is not None:
-        base_before = db.observer_class(handles.base_database_dsn).snapshot(db.base_datasets)
-        target_before = db.observer_class(handles.target_database_dsn).snapshot(db.target_datasets)
+        base_before = db.adapter.observer(handles.base_database_dsn).snapshot(db.base_datasets)
+        target_before = db.adapter.observer(handles.target_database_dsn).snapshot(db.target_datasets)
 
     with httpx.Client() as client:
         workflow_results: list[WorkflowResult] = run_workflows(manifest.workflows, handles, client=client)
@@ -608,13 +599,13 @@ def _observe_once(
 
     if db is None:
         return _RunObservation(base_http, target_http, None, None, base_calls, target_calls)
-    base_after = _settled(db.observer_class(handles.base_database_dsn), db.base_datasets, manifest)
-    target_after = _settled(db.observer_class(handles.target_database_dsn), db.target_datasets, manifest)
+    base_after = _settled(db.adapter.observer(handles.base_database_dsn), db.base_datasets, manifest)
+    target_after = _settled(db.adapter.observer(handles.target_database_dsn), db.target_datasets, manifest)
     return _RunObservation(
         base_http,
         target_http,
-        db.observer_class.diff(base_before, base_after),
-        db.observer_class.diff(target_before, target_after),
+        DatastoreObserver.diff(base_before, base_after),
+        DatastoreObserver.diff(target_before, target_after),
         base_calls,
         target_calls,
     )

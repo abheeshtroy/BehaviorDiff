@@ -8,7 +8,7 @@ hardcoded here — every detail comes from the parsed manifest.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import structlog
 import yaml
@@ -22,6 +22,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+from engine.datastores.registry import adapter_names
 
 _HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
@@ -60,14 +62,16 @@ class AppConfig(StrictModel):
         return value
 
 
-# Every SQL datastore the engine can stand up and observe. Adding one means a
-# value here, an observer (engine/observers/), and an orchestrator dispatch
-# entry — see CONTRIBUTING.md.
-DatabaseType = Literal["postgres", "mysql"]
+# A database.type: the name of a datastore adapter in engine.datastores.registry,
+# which is the only place that lists them (see CONTRIBUTING.md). Kept as a name
+# for importers; it is a plain string, validated against the registry.
+DatabaseType = str
 
 
 class DatabaseConfig(StrictModel):
-    type: DatabaseType
+    # The supported names are also given to the JSON schema, so a generated
+    # manifest (ai/manifest_gen.py) knows them.
+    type: DatabaseType = Field(json_schema_extra={"enum": adapter_names()})
     seed: str
     # Datasets (tables, for a SQL engine) to snapshot. Absent or empty observes
     # every keyed user dataset in the connected database/schema (see
@@ -90,6 +94,16 @@ class DatabaseConfig(StrictModel):
     # than "dataset.path" strings, because a dataset name may itself contain
     # dots (a MongoDB collection, say).
     unordered_lists: dict[str, list[str]] = Field(default_factory=dict)
+
+    @field_validator("type")
+    @classmethod
+    def type_has_an_adapter(cls, value: str) -> str:
+        supported = adapter_names()
+        if value not in supported:
+            raise ValueError(
+                f"unsupported database type {value!r}; supported types: {', '.join(supported)}"
+            )
+        return value
 
     @field_validator("observe_datasets")
     @classmethod
