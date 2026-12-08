@@ -62,3 +62,13 @@ CREATE TABLE IF NOT EXISTS cart_meta (
     cart_id TEXT PRIMARY KEY REFERENCES carts(id),
     meta JSONB NOT NULL
 );
+
+-- Store-wide settings, one JSON value per key.
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value JSONB NOT NULL
+);
+INSERT INTO settings (key, value) VALUES
+  ('free_shipping_min_cents', '5000'),
+  ('gift_wrap',               'true')
+ON CONFLICT DO NOTHING;

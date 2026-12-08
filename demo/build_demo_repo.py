@@ -385,6 +385,24 @@ SCENARIOS = (
             "Store the carrier's name so the tag can be passed through as is."
         ),
     ),
+    Scenario(
+        branch="bug/settings-numbers-as-float",
+        overlay="bug-settings-numbers-as-float",
+        subject="settings: store numeric settings as floats",
+        body="Readers of the settings table had to handle both ints and floats; store every number as a float.",
+    ),
+    Scenario(
+        branch="bug/settings-flags-as-ints",
+        overlay="bug-settings-flags-as-ints",
+        subject="settings: store flags as 0/1 for the mobile client",
+        body="The mobile client reads every flag as a number; store booleans as 0 or 1.",
+    ),
+    Scenario(
+        branch="noop/settings-update-helper",
+        overlay="noop-settings-update-helper",
+        subject="settings: extract the UPDATE into a helper",
+        body="Pull the write out of the route so other callers can reuse it. No behaviour change.",
+    ),
 )
 
 # The MySQL app's scenarios. Overlays still live in demo/variants/, prefixed

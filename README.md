@@ -414,7 +414,7 @@ with benchmark case 18 (`bench18-mysql-skip-stock-decrement`), where an order
 stops reserving its stock and only the MySQL row diff shows it, and case 33,
 the same scenario on MariaDB 11.4. It has not been validated against
 real-world MySQL applications, large schemas, or other MySQL or MariaDB
-versions. The other thirty-two of the thirty-four benchmark cases run on
+versions. The other thirty-five of the thirty-seven benchmark cases run on
 Postgres, one of them (case 34) on Postgres 13.
 
 Adding a datastore is a new adapter and one registry line; see "Adding a

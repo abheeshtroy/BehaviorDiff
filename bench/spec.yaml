@@ -1,7 +1,7 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Twenty-six seeded regressions, seven controls, and one calibration case —
-# twenty-four regressions on the Postgres-backed shop-api (case 34 on
+# Twenty-eight seeded regressions, eight controls, and one calibration case —
+# twenty-six regressions on the Postgres-backed shop-api (case 34 on
 # Postgres 13), two on the MySQL-backed stock-api (case 33 on MariaDB). Case numbers are positions in this file: new cases are appended,
 # never inserted. The calibration case (case 19) has noise no normalize rule
 # covers and sets `requires_measured_suppression: true`: it passes only when
@@ -295,3 +295,26 @@ cases:
       - surface: database
         database_type: postgres
         type: record_modified  # as case 8
+
+  # -- Type-strict database deltas ------------------------------------------
+
+  # The seeded 5000 is written back as 5000.0: the value's type alone changes.
+  - manifest: demo/manifests/bench35-settings-numbers-as-float.yaml
+    label: "Postgres: a numeric setting is stored as a float"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # value: 5000 stored as 5000.0
+
+  # The seeded true is written back as 1: the value's type alone changes.
+  - manifest: demo/manifests/bench36-settings-flags-as-ints.yaml
+    label: "Postgres: a flag setting is stored as 0/1"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # value: true stored as 1
+
+  # Control: the UPDATE moves into a helper; every value keeps its type.
+  - manifest: demo/manifests/bench37-settings-update-helper.yaml
+    label: "Control: the settings UPDATE is extracted into a helper"
+    expected: []

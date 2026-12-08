@@ -7,7 +7,7 @@ containers, a real database and the real comparator — matches the findings it
 got against the ones the spec expects, and reports precision and recall over
 the whole set.
 
-    python bench/eval.py             # all 34 cases
+    python bench/eval.py             # all 37 cases
     python bench/eval.py --case 7    # one case, by its number in the spec
     python bench/eval.py --calibration-runs 1   # every case without calibration
 
@@ -29,7 +29,7 @@ scores as a false positive. From there:
     precision = tp / (tp + fp)      how much of what it reported was real
     recall    = tp / (tp + fn)      how much of what was there it reported
 
-The six control cases expect nothing at all; they are what keeps precision
+The eight control cases expect nothing at all; they are what keeps precision
 honest, since a tool that reports a difference for a renamed variable is one
 nobody will keep reading.
 
