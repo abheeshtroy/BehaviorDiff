@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import pytest
 
+from engine.identity import strictly_equal
+from engine.manifest import NormalizeConfig
 from engine.observers import datastore
 from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot
 from engine.observers.postgres import PostgresObserver, PostgresObserverError
@@ -155,3 +157,71 @@ def test_a_discovered_dataset_without_key_fields_is_skipped_with_a_warning() -> 
     assert datasets == ["orders"]
     [warning] = [entry for entry in logs if entry["log_level"] == "warning"]
     assert warning["datasets"] == ["audit_log"]
+
+
+# -- type-strict deltas --------------------------------------------------------------
+#
+# Whether a seeded record changed is decided type-strictly, like every other
+# comparison: Python's == says True == 1 and 2 == 2.0, which would leave a
+# record whose value changed type alone out of the delta, so no finding could
+# ever name it.
+
+
+def _settings(value: object) -> Snapshot:
+    return Snapshot(datasets={"settings": [{"key": "gift_wrap", "value": value}]}, key_fields={"settings": ["key"]})
+
+
+def _changed_paths(seeded: object, written: object) -> list[str] | None:
+    """The changed paths of the one modified record target's delta holds against an unchanged base, or None."""
+    target_delta = datastore.diff(_settings(seeded), _settings(written))
+    base_delta = datastore.diff(_settings(seeded), _settings(seeded))
+    result = datastore.compare_deltas(base_delta, target_delta, NormalizeConfig())
+    modified = result.datasets["settings"].modified
+    assert result.datasets["settings"].inserted == [] and result.datasets["settings"].deleted == []
+    if not target_delta.datasets["settings"].modified:
+        assert modified == []
+        return None
+    [change] = modified
+    return change.changed_paths
+
+
+@pytest.mark.parametrize(
+    ("seeded", "written", "path"),
+    [
+        (True, 1, "value"),
+        (2, 2.0, "value"),
+        (1, "1", "value"),
+        ({"a": 1}, {"a": 1.0}, "value.a"),
+        ({"outer": {"a": True}}, {"outer": {"a": 1}}, "value.outer.a"),
+        ([1], [1.0], "value[0]"),
+    ],
+)
+def test_a_value_whose_type_alone_changed_is_a_modified_record(seeded: object, written: object, path: str) -> None:
+    assert _changed_paths(seeded, written) == [path]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [True, 1, 2.0, "1", None, {"a": 1, "b": [True, 2.5]}, [1, "x", {"k": False}]],
+)
+def test_the_same_value_and_type_is_no_change(value: object) -> None:
+    assert _changed_paths(value, value) is None
+
+
+def test_dict_key_order_alone_is_no_change() -> None:
+    assert _changed_paths({"a": 1, "b": {"x": True, "y": 2.0}}, {"b": {"y": 2.0, "x": True}, "a": 1}) is None
+
+
+def test_list_order_is_a_change() -> None:
+    assert _changed_paths([1, 2], [2, 1]) is not None
+
+
+def test_strictly_equal_keeps_json_types_apart_at_any_depth() -> None:
+    assert not strictly_equal(True, 1)
+    assert not strictly_equal(1, 1.0)
+    assert not strictly_equal(0, False)
+    assert not strictly_equal({"a": [1]}, {"a": [1.0]})
+    assert not strictly_equal([1, 2], [2, 1])
+    assert not strictly_equal({"a": 1}, {"a": 1, "b": 2})
+    assert strictly_equal({"a": 1, "b": [True]}, {"b": [True], "a": 1})
+    assert strictly_equal(None, None)

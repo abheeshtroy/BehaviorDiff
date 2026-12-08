@@ -234,6 +234,57 @@ class TestCartMetaBranches:
         assert source.split("return ")[-1] == base.split("return ")[-1]
 
 
+class TestSettingsBranches:
+    """The type-strict delta cases (35-37) live in app/settings.py, which no other branch touches."""
+
+    MODULE = "app/settings.py"
+    BRANCHES = {
+        "bug/settings-numbers-as-float",
+        "bug/settings-flags-as-ints",
+        "noop/settings-update-helper",
+    }
+
+    def test_each_branch_changes_exactly_settings(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for branch in self.BRANCHES:
+            changed = _git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{branch}").splitlines()
+            assert changed == [self.MODULE], branch
+
+    def test_no_other_branch_touches_settings(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for scenario in builder.SCENARIOS:
+            if scenario.branch in self.BRANCHES:
+                continue
+            changed = _git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{scenario.branch}").splitlines()
+            assert self.MODULE not in changed, scenario.branch
+
+    def test_main_registers_the_router(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        assert "app.include_router(settings.router)" in (repo_dir / "app" / "main.py").read_text()
+
+    def test_the_manifests_observe_settings_only(self) -> None:
+        paths = [p for n in ("35", "36", "37") for p in MANIFEST_DIR.glob(f"bench{n}-*.yaml")]
+        manifests = [load_manifest(p) for p in paths]
+        assert {m.compare.target_ref for m in manifests} == self.BRANCHES
+        for manifest in manifests:
+            assert manifest.database is not None
+            assert manifest.database.observe_datasets == ["settings"]
+
+    def test_the_float_branch_leaves_bools_alone(self, built: tuple[Path, Path]) -> None:
+        """A bool is an int in Python: float(True) would turn the flag case into this one."""
+        repo_dir, _ = built
+        source = _git(repo_dir, "show", f"bug/settings-numbers-as-float:{self.MODULE}")
+        assert "not isinstance(value, bool)" in source and "float(value)" in source
+
+    def test_every_branch_answers_the_same(self, built: tuple[Path, Path]) -> None:
+        """These cases test the database surface only: the response never changes."""
+        repo_dir, _ = built
+        base = _git(repo_dir, "show", f"{builder.BASE_BRANCH}:{self.MODULE}")
+        for branch in self.BRANCHES:
+            source = _git(repo_dir, "show", f"{branch}:{self.MODULE}")
+            assert source.split("return ")[-1] == base.split("return ")[-1], branch
+
+
 class TestOverlaySources:
     def test_overlay_touching_an_unknown_path_is_rejected(self, tmp_path: Path) -> None:
         overlay = tmp_path / "overlay"

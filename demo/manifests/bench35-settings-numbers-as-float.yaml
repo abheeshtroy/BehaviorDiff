@@ -1,0 +1,44 @@
+# Benchmark regression 35: a numeric setting is stored as a float.
+#
+# A Postgres-surface test of a JSONB column whose value changes type alone.
+# Target stores a numeric setting as float(value): the seeded 5000 is written
+# back as 5000.0. The response is the same; the settings row is the only trace.
+#
+# Guards: type-strict database deltas. The engine before this decided whether
+# a record changed with Python's ==, where 5000 == 5000.0, so target's rewrite
+# was no change at all and no finding was possible.
+app:
+  name: shop-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: postgres
+  seed: seed.sql
+  observe_datasets:
+    - settings
+
+compare:
+  base_ref: main
+  target_ref: bug/settings-numbers-as-float
+  repo: ../.demo-repo  # relative to this manifest; built by demo/build_demo_repo.py
+
+# Each value is the one already seeded: base's writes change nothing.
+workflows:
+  - name: rewrite-the-seeded-settings
+    steps:
+      - method: PUT
+        path: /api/settings/free_shipping_min_cents
+        body: {"value": 5000}
+      - method: PUT
+        path: /api/settings/gift_wrap
+        body: {"value": true}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "*.updated_at"
+    - "headers.date"      # response clock, not behaviour
+  numeric_tolerance: 0.001

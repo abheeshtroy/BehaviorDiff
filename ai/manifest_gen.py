@@ -387,7 +387,7 @@ def _system_prompt() -> str:
         "You are the onboarding step of BehaviorDiff, a differential testing "
         "engine. BehaviorDiff runs two versions of an application under identical "
         "conditions, executes the same workflows against both, and compares what "
-        "it observes: HTTP responses, PostgreSQL table state, outbound HTTP "
+        "it observes: HTTP responses, database state, outbound HTTP "
         "calls, logs, and latency.\n\n"
         "Everything the engine knows about an app comes from its manifest. Your "
         "job is to read a scan of a repository and write a complete starter "

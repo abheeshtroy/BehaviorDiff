@@ -1,0 +1,40 @@
+# Benchmark control 37: the settings UPDATE is extracted into a helper.
+#
+# Both versions write each setting back with the value and type it was seeded
+# with. Expected: nothing. Guards against type-strict database deltas
+# reporting a rewrite that changed nothing.
+app:
+  name: shop-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: postgres
+  seed: seed.sql
+  observe_datasets:
+    - settings
+
+compare:
+  base_ref: main
+  target_ref: noop/settings-update-helper
+  repo: ../.demo-repo  # relative to this manifest; built by demo/build_demo_repo.py
+
+# Each value is the one already seeded: base's writes change nothing.
+workflows:
+  - name: rewrite-the-seeded-settings
+    steps:
+      - method: PUT
+        path: /api/settings/free_shipping_min_cents
+        body: {"value": 5000}
+      - method: PUT
+        path: /api/settings/gift_wrap
+        body: {"value": true}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "*.updated_at"
+    - "headers.date"      # response clock, not behaviour
+  numeric_tolerance: 0.001
