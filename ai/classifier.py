@@ -61,7 +61,7 @@ def _system_prompt() -> str:
         "You are the classification step of BehaviorDiff, a differential testing "
         "engine. BehaviorDiff ran two versions of an application under identical "
         "conditions, executed the same workflows against both, and recorded every "
-        "difference it observed in HTTP responses, PostgreSQL state, and outbound "
+        "difference it observed in HTTP responses, database state, and outbound "
         "HTTP calls. Obvious nondeterminism has already been suppressed by "
         "measurement, so anything that reached you survived that filter.\n\n"
         "You are given the intent extracted from the code change and the list of "

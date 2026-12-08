@@ -57,7 +57,7 @@ def _system_prompt() -> str:
         "You are the workflow-generation step of BehaviorDiff, a differential "
         "testing engine. BehaviorDiff runs two versions of an application under "
         "identical conditions, executes the same workflows against both, and "
-        "compares what it observes: HTTP responses, PostgreSQL table state, "
+        "compares what it observes: HTTP responses, database state, "
         "outbound HTTP calls, logs, and latency. It can only surface a difference "
         "on a code path a workflow actually walks.\n\n"
         "Your job is to read a code change and propose workflows that walk the "

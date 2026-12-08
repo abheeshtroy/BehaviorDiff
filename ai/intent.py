@@ -47,7 +47,7 @@ def _system_prompt() -> str:
         "You are the intent-extraction step of BehaviorDiff, a differential testing "
         "engine. BehaviorDiff runs two versions of an application under identical "
         "conditions, executes the same workflows against both, and compares what it "
-        "observes: HTTP responses, PostgreSQL table state, outbound HTTP calls, logs, "
+        "observes: HTTP responses, database state, outbound HTTP calls, logs, "
         "and latency. It reports every difference it finds, but it has no idea which "
         "differences the author was going for.\n\n"
         "Your job is to read a code change and state what it is trying to do, so a "

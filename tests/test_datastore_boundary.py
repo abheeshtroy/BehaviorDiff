@@ -34,12 +34,10 @@ _ALLOWLIST = {
     # Rebuilds the benchmark's demo repositories through the demo builder,
     # whose MySQL demo app has its own entry point (build_mysql).
     "bench/eval.py",
-    # LLM prompt text describing what the engine observes. Rewording a prompt
-    # changes what the AI layer produces, which a no-behaviour-change refactor
-    # must not do; to be made database-neutral in its own change.
-    "ai/intent.py",
-    "ai/classifier.py",
-    "ai/workflow_gen.py",
+    # The manifest generator writes a database section only for an app that
+    # appears to use Postgres. That is a limit on what it generates, not
+    # wording: widening it to every adapter would also need the prompt to
+    # choose database.type, which is a change of its own.
     "ai/manifest_gen.py",
 }
 
