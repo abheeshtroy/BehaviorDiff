@@ -7,7 +7,7 @@ containers, a real database and the real comparator — matches the findings it
 got against the ones the spec expects, and reports precision and recall over
 the whole set.
 
-    python bench/eval.py             # all 32 cases
+    python bench/eval.py             # all 34 cases
     python bench/eval.py --case 7    # one case, by its number in the spec
     python bench/eval.py --calibration-runs 1   # every case without calibration
 
@@ -72,9 +72,9 @@ import yaml  # noqa: E402
 from docker.errors import APIError, DockerException  # noqa: E402
 
 from engine.comparator import ComparisonResult, Finding  # noqa: E402
-from typing import get_args  # noqa: E402
 
-from engine.manifest import DatabaseType, ManifestError, load_manifest  # noqa: E402
+from engine.datastores.registry import adapter_names  # noqa: E402
+from engine.manifest import ManifestError, load_manifest  # noqa: E402
 from engine.pipeline import run_pipeline  # noqa: E402
 
 DEFAULT_SPEC = BENCH_DIR / "spec.yaml"
@@ -252,9 +252,9 @@ def _parse_expected(item: Any, where: str, position: int) -> ExpectedFinding:
     if database_type is not None:
         if surface != "database":
             raise BenchError(f"{at}: 'database_type' only applies to surface 'database'")
-        if database_type not in get_args(DatabaseType):
+        if database_type not in adapter_names():
             raise BenchError(
-                f"{at}: 'database_type' must be one of {list(get_args(DatabaseType))}, got {database_type!r}"
+                f"{at}: 'database_type' must be one of {adapter_names()}, got {database_type!r}"
             )
     return ExpectedFinding(surface=surface, type=shape, note=note, database_type=database_type)
 

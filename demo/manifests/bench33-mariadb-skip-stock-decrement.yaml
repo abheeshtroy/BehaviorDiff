@@ -1,0 +1,38 @@
+# Benchmark regression 33: case 18 on MariaDB.
+#
+# Case 18's manifest, word for word, except database.image: the stock-api
+# MySQL demo runs on mariadb:11.4 instead of the MySQL adapter's default
+# mysql:8.4. It proves the MySQL adapter (container, readiness, seeding,
+# reset, primary-key discovery, row snapshots) works unchanged on MariaDB: the
+# same single record_modified finding on inventory, badged mysql, because the
+# adapter is what database_type names, not the server's vendor.
+app:
+  name: stock-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: mysql
+  image: mariadb:11.4  # the only difference from case 18
+  seed: seed.sql
+  observe_datasets:
+    - inventory
+    - orders
+
+compare:
+  base_ref: main
+  target_ref: bug/skip-stock-decrement
+  repo: ../.demo-repo-mysql  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: place-an-order
+    steps:
+      - method: POST
+        path: /api/orders
+        body: {"sku": "SHOE-42", "qty": 2}
+
+normalize:
+  ignore_fields:
+    - "headers.date"      # response clock, not behaviour

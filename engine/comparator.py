@@ -37,7 +37,7 @@ from engine.bodies import body_diff
 from engine.calibration import MeasuredInstability, body_path
 from engine.identity import _ABSENT, Identity, Noise, Overlay, excused
 from engine.identity import changed as changed_value
-from engine.manifest import DatabaseType, NormalizeConfig
+from engine.manifest import NormalizeConfig
 from engine.matching import star
 from engine.normalizer import is_ignored_field
 from engine.observers.http import HttpDiff
@@ -83,7 +83,7 @@ class Finding(BaseModel):
     evidence_target: Any = None
     severity: FindingSeverity
     # Set on database findings only: the concrete engine the records came from.
-    database_type: DatabaseType | None = None
+    database_type: str | None = None
     # The paths that differ, when the surface names them: relative to the
     # record, the response body, or the outbound call. None on findings that
     # predate them, and on findings about a whole item (added, removed).
@@ -124,7 +124,10 @@ class ComparisonMetadata(BaseModel):
     total_steps: int
     duration_seconds: float
     # The engine behind the run's database surface; None when none was observed.
-    database_type: DatabaseType | None = None
+    database_type: str | None = None
+    # The image that engine ran from; None when none was observed, or when the
+    # run attached to databases it did not start.
+    database_image: str | None = None
 
 
 class ComparisonResult(BaseModel):
@@ -231,7 +234,7 @@ def _compare_http(
 def _compare_database_modified(
     dataset: str,
     record_change: RecordChange,
-    database_type: DatabaseType,
+    database_type: str,
     unstable_paths: Noise,
 ) -> tuple[Finding | None, bool]:
     """The record's finding, or None when it was noise; the flag says measurement suppressed it.
@@ -262,7 +265,7 @@ def _compare_database_modified(
 
 
 def _compare_database(
-    diff: DBDiff, database_type: DatabaseType, instability: MeasuredInstability
+    diff: DBDiff, database_type: str, instability: MeasuredInstability
 ) -> tuple[list[Finding], int, int]:
     """Findings, plus how many modifications were suppressed in all and by measurement."""
     findings: list[Finding] = []
@@ -352,15 +355,17 @@ def compare(
     total_workflows: int,
     total_steps: int,
     duration_seconds: float,
-    database_type: DatabaseType | None = None,
+    database_type: str | None = None,
     instability: MeasuredInstability | None = None,
+    database_image: str | None = None,
     fixed: Iterable[str] = frozenset(),
 ) -> ComparisonResult:
     """Combine every observer's diff output into one ComparisonResult.
 
     database_diff and outbound_diff are optional since a manifest may not
     configure a database or outbound services at all. database_type names the
-    engine database_diff came from, and is required alongside it.
+    engine database_diff came from, and is required alongside it;
+    database_image the image it ran from, when the engine started it.
 
     instability is what calibration measured; None (or an empty measurement)
     leaves the comparison to the manifest's rules alone.
@@ -415,6 +420,7 @@ def compare(
         total_steps=total_steps,
         duration_seconds=duration_seconds,
         database_type=database_type,
+        database_image=database_image if database_diff is not None else None,
     )
 
     log.info(

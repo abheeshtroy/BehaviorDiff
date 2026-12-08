@@ -15,6 +15,8 @@ from ai.intent import ChangeIntent
 from ai.manifest_gen import ManifestGenerationError, generate_manifest, scan_repo
 from ai.workflow_gen import WorkflowProposal
 from engine.comparator import NOTICE_MESSAGES, NoiseSummary
+from engine.datastores.base import DatastoreDsnError
+from engine.datastores.registry import get_adapter
 from engine.manifest import load_manifest, ManifestError
 from engine.pipeline import RunEvent, run_pipeline
 from engine.report import write_report
@@ -89,17 +91,17 @@ def main() -> int:
     )
     parser.add_argument(
         "--base-db-dsn",
-        help="Database connection string for the base version, postgresql:// or mysql:// "
-             "per the manifest's database.type "
+        help="Database connection string for the base version: a connection string "
+             "for the manifest's database.type "
              "(required with --base-url for DB observation).",
     )
     parser.add_argument(
         "--target-db-dsn",
-        help="Database connection string for the target version, postgresql:// or mysql:// "
-             "per the manifest's database.type "
+        help="Database connection string for the target version: a connection string "
+             "for the manifest's database.type "
              "(required with --target-url for DB observation).",
     )
-    # Deprecated spellings from when Postgres was the only datastore. Still
+    # Deprecated spellings from when only one datastore was supported. Still
     # accepted, hidden from --help, and reconciled with the new flags below.
     parser.add_argument("--base-pg-dsn", help=argparse.SUPPRESS)
     parser.add_argument("--target-pg-dsn", help=argparse.SUPPRESS)
@@ -155,6 +157,15 @@ def main() -> int:
         manifest.compare.base_ref = args.base_ref
     if args.target_ref is not None:
         manifest.compare.target_ref = args.target_ref
+
+    # A dsn of the wrong kind for database.type would otherwise only fail once
+    # the run is underway, inside the observer.
+    for flag, dsn in (("--base-db-dsn", base_db_dsn), ("--target-db-dsn", target_db_dsn)):
+        if dsn is not None and manifest.database is not None:
+            try:
+                get_adapter(manifest.database.type).validate_dsn(dsn)
+            except DatastoreDsnError as exc:
+                parser.error(f"{flag}: {exc}")
 
     log.info("manifest_loaded", app=manifest.app.name, workflows=len(manifest.workflows))
 

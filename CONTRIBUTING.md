@@ -1,90 +1,123 @@
 # Contributing
 
-## Adding a new SQL datastore
+## Adding a datastore
 
-Postgres and MySQL are both implemented this way, so use them as the reference
-(`engine/observers/postgres.py`, `engine/observers/mysql.py`). A new engine
-needs one type value, one observer, and one dispatch entry in each place that
-starts or reads a database. You never change the diffing:
-`engine/observers/datastore.py` owns `diff` and `compare_deltas`, and they work
-on snapshots without knowing which engine produced them.
+Every database the engine runs is one **adapter**: a module in
+`engine/datastores/` implementing `DatastoreAdapter` (`engine/datastores/base.py`),
+plus the **observer** it returns, in `engine/observers/`. Postgres and MySQL are
+both built this way, so use them as the reference
+(`engine/datastores/postgres.py` + `engine/observers/postgres.py`,
+`engine/datastores/mysql.py` + `engine/observers/mysql.py`). Nothing else in
+the engine names a database: the orchestrator, the pipeline, the manifest, the
+report, the CLI and the benchmark look the adapter up by `database.type` in
+`engine/datastores/registry.py`, and `tests/test_datastore_boundary.py` fails if
+a module outside `engine/datastores/` and `engine/observers/` names one. You
+never change the diffing either: `engine/observers/datastore.py` owns `diff`
+and `compare_deltas`, and they work on snapshots without knowing which engine
+produced them.
 
-`compare_deltas` pairs records through the identity-aware matcher
-(`engine/matching.py`; see `docs/design/identity-matching.md`), never by
-position. Your observer's key fields matter to it: a key whose values are fixed
-identifiers (an integer primary key, a seeded UUID) anchors a record pair
-directly, and a key each version generates for itself is matched by content
-and by what references it. Return values with their native Python types (an
-`int` column as `int`, a `bool` as `bool`): comparison is type-strict, so a
-driver that hands back `1` for one version and `True` for the other reports a
-difference.
+### The contract
 
-1. **Type literal.** Add the engine's name to `DatabaseType` in
-   `engine/manifest.py`. That makes `database.type: <name>` valid in a manifest
-   (still `extra="forbid"`). It also lets `Finding.database_type`,
-   `ComparisonMetadata.database_type` and the benchmark's `database_type` field
-   accept it, since all three use that literal.
+An adapter is stateless; one instance serves every run. What one version's
+database needs to be found again lives in the `Instance` that `provision()`
+returns, which the orchestrator hands back to every other call.
 
-2. **Observer.** Create `engine/observers/<name>.py` with a class that
+| Member | What it does |
+|---|---|
+| `name` | The manifest's `database.type`, e.g. `"postgres"`. Also what `Finding.database_type` records. |
+| `label` | How reports name it, e.g. `"Postgres"`. |
+| `default_image` | The image run when the manifest sets no `database.image`. |
+| `provision(ctx, version_label)` | Start what one version needs, without waiting. `ctx` carries the docker client, network name, run id, labels and the resolved image; pass everything you create to `ctx.register_container` / `ctx.register_volume` as soon as it exists, so the orchestrator removes it even if provisioning fails halfway. |
+| `wait_ready(instance)` | Block until it accepts connections; raise `OrchestratorError` (from `engine.errors`) with the container's logs if it never does. Refuse a server version the adapter can't work with here, before any workflow runs. |
+| `seed(instance, seed_path)` | Load the seed file, in whatever format this database takes. Fail loudly on an error anywhere in it, not just the first statement. |
+| `reset(instance)` | Drop the database and recreate it empty; the orchestrator seeds it again. Calibration calls this before every run. |
+| `app_environment(instance)` | The env vars the app reads to reach it: `DATABASE_URL` plus the database's conventional variables. |
+| `app_mounts(instance)` | Volume mounts for the app container, in the Docker SDK's `volumes` form. Optional; defaults to none. |
+| `host_dsn(instance)` | The connection string the engine, on the host, observes it through. |
+| `observer(dsn)` | The `DatastoreObserver` for a dsn, used for orchestrated and attached (`--base-db-dsn`) runs alike. |
+| `validate_dsn(dsn)` | Raise `DatastoreDsnError` for a dsn that can't be this database, so attach mode fails with a clear message before the run. |
+
+New members are only ever added as optional hooks with a default, so an
+existing adapter never breaks. A database that runs as one server container
+per version can reuse `engine/datastores/_server.py` (`start_server_container`,
+`wait_until_ready`), which binds the published port to 127.0.0.1 only.
+
+### Steps
+
+1. **Observer.** Create `engine/observers/<name>.py` with a class that
    subclasses `DatastoreObserver` and implements `snapshot(datasets) -> Snapshot`,
    `list_datasets() -> list[str]` and `key_fields(datasets) -> dict[str, list[str]]`.
    The seam speaks neutral terms: a *dataset* is what your engine groups
    records in (a SQL table), a *record* is one item (a row), and its *key
-   fields* identify it (the primary key columns). Inside the observer, the SQL
-   still speaks SQL.
-   - Connect from the DSN the orchestrator hands back.
-   - Discover each table's primary key, **scoped to the connected
+   fields* identify it (the primary key columns). Inside the observer, the
+   query language still speaks its own words.
+   - Connect from the DSN the adapter's `host_dsn` gives (or the user passes).
+   - Discover each dataset's key fields, **scoped to the connected
      database/schema** (Postgres uses `current_schema()`, MySQL uses
      `DATABASE()`). Unscoped `information_schema` queries pick up same-named
      tables elsewhere on the server.
-   - Fetch every row as a dict, with table names quoted by the engine's own
-     identifier rules. Never splice a raw name into the SQL.
+   - Fetch every record as a dict, with dataset names quoted by the engine's
+     own identifier rules. Never splice a raw name into a query.
    - Raise a subclass of `DatastoreObserverError` with context on any driver
-     error, or when a table has no primary key.
-   - `list_datasets()` returns every base table (no views) in the same scope
-     `snapshot()` resolves unqualified names in, sorted. Scoping it that way
-     also keeps the engine's system catalogs out. This is what a manifest that
-     omits `observe_datasets` observes.
-   - `key_fields(datasets)` returns each table's key columns in key order, and
-     `[]` for a table without one. `discover_datasets()` on the base class uses
-     it to skip a discovered keyless dataset with a warning; a dataset the
-     manifest names explicitly still fails in `snapshot()`.
+     error, or when a dataset has no key.
+   - `list_datasets()` returns every user dataset (no views) in the same scope
+     `snapshot()` resolves names in, sorted, keeping the engine's system
+     catalogs out. This is what a manifest that omits `observe_datasets`
+     observes.
+   - `key_fields(datasets)` returns each dataset's key fields in key order,
+     and `[]` for one without; `discover_datasets()` on the base class skips a
+     discovered keyless dataset with a warning, and a dataset the manifest
+     names explicitly still fails in `snapshot()`.
 
-   Then add the class to `_datastore_observer()` in `engine/pipeline.py`.
+   `compare_deltas` pairs records through the identity-aware matcher
+   (`engine/matching.py`; see `docs/design/identity-matching.md`), never by
+   position. Your key fields matter to it: a key whose values are fixed
+   identifiers (an integer primary key, a seeded UUID) anchors a record pair
+   directly, and a key each version generates for itself is matched by
+   content and by what references it. Return values with their native Python
+   types (an `int` column as `int`, a `bool` as `bool`): comparison is
+   type-strict, so a driver that hands back `1` for one version and `True`
+   for the other reports a difference.
 
-3. **Orchestrator dispatch.** In `engine/orchestrator.py`, add a branch for the
-   new type to each `_db_type` dispatch:
-   - `_start_database`: image, container port, credentials env. Keep the
-     `(_LOOPBACK,)` port binding.
-   - `_probe_database` / `_wait_for_database`: a readiness check and its
-     timeout. Engines that initialize on first boot need a longer one.
-   - `_seed_database`: run the whole seed file, and fail loudly on an error in
-     any statement, not just the first.
-   - `_recreate_database`: drop and recreate the app's database from an
-     administrative connection, so calibration's `reset()` can re-seed it
-     between runs.
-   - `_database_dsn`: the host-side DSN shape the observer parses.
-   - `_database_environment`: `DATABASE_URL` plus the engine's conventional
-     variables for the app.
+2. **Adapter.** Create `engine/datastores/<name>.py` implementing the
+   contract above, and add one line for it to `_BUILTIN` in
+   `engine/datastores/registry.py`. That is the only list of datastores:
+   `database.type: <name>` becomes valid in a manifest, the benchmark's
+   `database_type` accepts it, and reports label it.
 
-4. **Display name and words.** Add the engine to `DATABASE_LABELS` in
-   `web/frontend/src/lib/surfaces.js` and `_DATABASE_LABELS` in
-   `engine/report.py`. An engine missing from either still renders, just under
-   its raw `database_type` value. Add its native words for a dataset and a
-   record to `DATASTORE_VOCABULARY` in the same `surfaces.js` (a SQL engine:
-   `{ dataset: "table", record: "row" }`), so the dashboard shows findings in
-   them; without an entry it shows the neutral words.
+3. **Dashboard words.** Add the engine to `DATABASE_LABELS` and its native
+   words for a dataset and a record to `DATASTORE_VOCABULARY` in
+   `web/frontend/src/lib/surfaces.js` (a SQL engine:
+   `{ dataset: "table", record: "row" }`). Without them the dashboard still
+   renders, under the raw `database_type` and the neutral words.
 
-5. **Driver.** Add the Python driver to `dependencies` in `pyproject.toml`.
+4. **Driver.** Add the Python driver to `dependencies` in `pyproject.toml`.
 
-6. **Tests.**
+5. **Tests.**
    - `tests/test_observers_<name>.py`: mock the driver's `connect` and assert
-     the PK and table-listing queries are scoped, identifiers are quoted, the
-     snapshot shape is right, and errors are wrapped.
-   - `tests/test_orchestrator.py`: image, env, loopback port, DSN and seed
-     handling for the new type (see `TestDatabaseTypeDispatch`).
+     the key and dataset-listing queries are scoped, identifiers are quoted,
+     the snapshot shape is right, and errors are wrapped.
+   - Adapter tests with a mocked docker client: image, env, loopback port,
+     DSN, seeding, reset and `validate_dsn` (see `TestDatabaseTypeDispatch`
+     in `tests/test_orchestrator.py` and `tests/test_datastores.py`).
    - An opt-in end-to-end test like `tests/test_integration_mysql.py`, run with
      `BEHAVIORDIFF_INTEGRATION=1`.
+
+6. **Benchmark.** A new adapter ships with at least one benchmark
+   regression and one control in `bench/spec.yaml`, on a demo app under
+   `demo/` that uses it: a seeded bug only its observer can see, and a change
+   that must produce no finding. Append them; case numbers are positions in
+   the file.
+
+### Tested images
+
+| Adapter | Images the benchmark runs |
+|---|---|
+| `postgres` | `postgres:16-alpine` (default), `postgres:13-alpine` (case 34; 13 is the oldest accepted) |
+| `mysql` | `mysql:8.4` (default), `mariadb:11.4` (case 33) |
+
+Set another with `database.image`. Other images of the same database may
+work, but are untested.
 
 The category stays `database` and the pipeline stages stay
 `observing_database` / `database_observation_skipped`. The concrete engine is

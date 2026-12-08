@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from engine.datastores.registry import adapter_names, get_adapter
+
 
 _SENSITIVE_KEY = re.compile(
     r"(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|"
@@ -21,8 +23,6 @@ _SECRET_QUERY = re.compile(
 )
 _BEARER = re.compile(r"\bbearer\s+[^\s,;]+", re.IGNORECASE)
 _REDACTED = "[REDACTED]"
-# The concrete engine behind a database finding, by its database_type.
-_DATABASE_LABELS = {"postgres": "Postgres", "mysql": "MySQL"}
 _GROUPS = (
     ("http", "HTTP", "http"),
     ("database", "Database", "database"),
@@ -165,6 +165,11 @@ def _context_bar(result: dict[str, Any], app_name: str | None) -> str:
         items.append(f'<span><small>Workflows</small>{_text(metadata["total_workflows"])}</span>')
     if "duration_seconds" in metadata:
         items.append(f'<span><small>Duration</small>{_text(metadata["duration_seconds"])}s</span>')
+    if metadata.get("database_type"):
+        database = _database_label(str(metadata["database_type"]))
+        if metadata.get("database_image"):
+            database = f"{database} · {metadata['database_image']}"
+        items.append(f'<span><small>Database</small>{_text(database)}</span>')
     generated = metadata.get("generated_at", metadata.get("generated_time", result.get("generated_at", result.get("generated_time"))))
     if generated is not None:
         items.append(f'<span><small>Generated</small>{_text(generated)}</span>')
@@ -206,11 +211,22 @@ def _surface_counts(findings: list[dict[str, Any]]) -> str:
     return '<nav class="surface-counts" aria-label="Observed surfaces">' + "<span> · </span>".join(links) + "</nav>" if links else ""
 
 
+def _database_label(database_type: str) -> str:
+    """How a report names the engine behind a database finding: its adapter's label.
+
+    A stored run can name a type no adapter is registered for any more; it is
+    shown as stored.
+    """
+    if database_type in adapter_names():
+        return get_adapter(database_type).label
+    return database_type
+
+
 def _finding_card(index: int, finding: dict[str, Any], classification: dict[str, Any] | None) -> str:
     category = _group_key(finding)
     badges = [f'<span class="badge category">{_text(category)}</span>']
     if category == "database" and finding.get("database_type"):
-        engine = _DATABASE_LABELS.get(str(finding["database_type"]), str(finding["database_type"]))
+        engine = _database_label(str(finding["database_type"]))
         badges.append(f'<span class="badge database-type">{_text(engine)}</span>')
     if finding.get("severity") is not None:
         badges.append(f'<span class="badge severity { _text(finding["severity"]) }">{_text(finding["severity"])}</span>')

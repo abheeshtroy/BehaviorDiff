@@ -384,12 +384,26 @@ manifests leave `PAYMENT_URL` unset, so they use the in-process stub and rely on
 The database surface is engine-neutral. Findings on it have category
 `database`, and each one records the engine it came from in `database_type`
 (`postgres` or `mysql`), which is what the dashboard and report badge it with.
-Set `database.type` in the manifest. The orchestrator starts `postgres:16-alpine`
-or `mysql:8.4` per version accordingly, seeds it from `database.seed`, and
-publishes its port on 127.0.0.1 only. The app gets `DATABASE_URL` plus the
+Set `database.type` in the manifest. Each type is one datastore adapter
+(`engine/datastores/`), which starts one database per version from its default
+image (`postgres:16-alpine` or `mysql:8.4`) or from `database.image` if the
+manifest sets one, seeds it from `database.seed`, and publishes its port on
+127.0.0.1 only. The image a run used is recorded in its metadata
+(`database_image`) and shown in the report beside the engine's name. The app gets `DATABASE_URL` plus the
 engine's usual variables (`PG*` for Postgres, `MYSQL_*` for MySQL). A MySQL
 seed file runs as one multi-statement query, so client-side commands such as
 `DELIMITER` are not supported.
+
+Images each adapter is tested with, by the benchmark:
+
+| `database.type` | Images |
+|---|---|
+| `postgres` | `postgres:16-alpine` (default), `postgres:13-alpine` (case 34) |
+| `mysql` | `mysql:8.4` (default), `mariadb:11.4` (case 33) |
+
+Other images of the same database may work, but are untested. Postgres older
+than 13 is refused before any workflow runs, since resetting a database between
+calibration runs uses `DROP DATABASE ... WITH (FORCE)`.
 
 How far MySQL support goes, stated plainly: the engine supports it end to end
 (container, seeding, primary-key discovery scoped to the connected database,
@@ -397,9 +411,14 @@ row snapshots, and the same diffing Postgres uses). It is exercised by unit
 tests, an opt-in integration test (`BEHAVIORDIFF_INTEGRATION=1 pytest
 tests/test_integration_mysql.py`), and one demo scenario: `demo/stock-api-mysql`
 with benchmark case 18 (`bench18-mysql-skip-stock-decrement`), where an order
-stops reserving its stock and only the MySQL row diff shows it. It has not been
-validated against real-world MySQL applications, large schemas, or MySQL
-versions other than 8.4. The other thirty-one benchmark cases run on Postgres.
+stops reserving its stock and only the MySQL row diff shows it, and case 33,
+the same scenario on MariaDB 11.4. It has not been validated against
+real-world MySQL applications, large schemas, or other MySQL or MariaDB
+versions. The other thirty-two of the thirty-four benchmark cases run on
+Postgres, one of them (case 34) on Postgres 13.
+
+Adding a datastore is a new adapter and one registry line; see "Adding a
+datastore" in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Runs stored before the surface was renamed (category `postgres`,
 `postgres_suppressed`, `observing_postgres`) are translated to the new names
@@ -590,7 +609,7 @@ packaging, and CI validation are complete.
 
 Current status and planned improvements:
 
-- [x] Pluggable SQL datastores: Postgres and MySQL (MySQL proven on one demo scenario; see [Datastores](#datastores-postgres-and-mysql))
+- [x] Pluggable datastores, one adapter each: Postgres and MySQL (MySQL proven on one demo scenario, also on MariaDB; see [Datastores](#datastores-postgres-and-mysql))
 
 - [x] Product demo video (49 seconds)
 - [x] GitHub Action for automated PR comparison
@@ -598,7 +617,7 @@ Current status and planned improvements:
 - [ ] Real-world validation against external repositories and regression commits
 - [ ] CLI observer for stdout/stderr/exit codes
 - [ ] File-system observer for data pipelines
-- [ ] MySQL / MongoDB observers
+- [ ] MongoDB and SQLite datastore adapters
 - [ ] Logs, metrics, browser UI, and concurrency observation surfaces
 
 ## License

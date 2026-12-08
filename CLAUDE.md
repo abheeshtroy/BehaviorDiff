@@ -13,7 +13,9 @@ Manifest parser (manifest.py)
     ↓
 Orchestrator (orchestrator.py)
   - Builds Docker images for both versions
-  - Starts one database container per version (Postgres or MySQL, per database.type) with identical seeds
+  - Starts one database per version with identical seeds, through the datastore adapter
+    for database.type (engine/datastores/: one module per database, listed only in
+    registry.py; see CONTRIBUTING.md "Adding a datastore")
   - Waits for health checks
   - reset(): drops, recreates and re-seeds each database, restarts the apps, clears proxy recordings
   - Tears down after comparison
@@ -90,6 +92,8 @@ for Postgres and MySQL), via the label map in web/frontend/src/lib/surfaces.js.
 - Use docker SDK for Python (not subprocess calls to docker CLI)
 - Use httpx for HTTP requests (async where appropriate)
 - Use psycopg for Postgres and PyMySQL for MySQL (not SQLAlchemy — we want raw queries for snapshot diffing)
+- Only engine/datastores/ and engine/observers/ may name a database or its driver
+  (tests/test_datastore_boundary.py); everything else goes through the adapter registry
 - Tests go in tests/ mirroring the source structure
 - Property tests use the Hypothesis profiles in tests/conftest.py: "ci" (default, 200 examples) and "thorough" (1500), selected by HYPOTHESIS_PROFILE. Never loosen tests/identity or tests/regressions to make a change pass
 - No print() for output — use structlog
@@ -113,7 +117,8 @@ app:
   dockerfile: Dockerfile  # optional, defaults to Dockerfile
 
 database:
-  type: postgres  # or mysql
+  type: postgres  # or mysql; any name in engine/datastores/registry.py
+  image: postgres:16-alpine  # optional; defaults to the adapter's default image
   seed: seed.sql
   observe_datasets:  # optional; omit to observe every keyed user dataset
     - orders
