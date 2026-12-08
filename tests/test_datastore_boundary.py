@@ -9,7 +9,8 @@ engine/observers/ names a database or its driver.
 from __future__ import annotations
 
 import re
-from pathlib import Path
+import subprocess
+from pathlib import Path, PurePosixPath
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -23,6 +24,8 @@ _ALLOWED_DIRS = ("engine/datastores/", "engine/observers/")
 _NOT_SOURCE_DIRS = ("tests/", "demo/")
 # Vendored or generated trees, wherever they sit.
 _SKIPPED_PARTS = {"node_modules", "__pycache__", ".venv", "venv", ".git"}
+# Packaging output, skipped only when scanning the disk (git never tracks it).
+_BUILD_OUTPUT = {"build", "dist"}
 
 # Modules that may name a database anyway. Keep this short; every entry needs
 # its reason.
@@ -42,14 +45,46 @@ _ALLOWLIST = {
 }
 
 
+def _tracked_python_files() -> list[str] | None:
+    """The .py files git tracks, or None when this is not a git checkout.
+
+    The guard is about the project's source, which is what git tracks. A scan
+    of the disk also finds files that are not source: `pip install .` copies
+    the package into build/lib/ (so CI, which installs before testing, flagged
+    every adapter twice), and a developer's untracked scratch scripts.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z", "--", "*.py"],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return None
+    return [rel for rel in out.split("\0") if rel]
+
+
 def _source_modules() -> list[str]:
-    modules = []
-    for path in PROJECT_ROOT.rglob("*.py"):
-        rel = path.relative_to(PROJECT_ROOT).as_posix()
-        if rel.startswith(_NOT_SOURCE_DIRS) or _SKIPPED_PARTS & set(path.relative_to(PROJECT_ROOT).parts):
-            continue
-        modules.append(rel)
-    return sorted(modules)
+    tracked = _tracked_python_files()
+    if tracked is None:
+        # Not a git checkout (e.g. an unpacked sdist): scan the disk, skipping
+        # build output as well.
+        tracked = [
+            path.relative_to(PROJECT_ROOT).as_posix()
+            for path in PROJECT_ROOT.rglob("*.py")
+            if not (_SKIPPED_PARTS | _BUILD_OUTPUT) & set(path.relative_to(PROJECT_ROOT).parts)
+            and not any(part.endswith(".egg-info") for part in path.relative_to(PROJECT_ROOT).parts)
+        ]
+    return sorted(
+        rel
+        for rel in tracked
+        if not rel.startswith(_NOT_SOURCE_DIRS)
+        and not _SKIPPED_PARTS & set(PurePosixPath(rel).parts)
+        # A tracked file deleted in the working tree is not source any more.
+        and (PROJECT_ROOT / rel).is_file()
+    )
 
 
 def _names_a_database(rel: str) -> bool:
