@@ -1,8 +1,8 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Twenty-one seeded regressions, six controls, and one calibration case —
-# twenty regressions on the Postgres-backed shop-api, one on the MySQL-backed
-# stock-api. Case numbers are positions in this file: new cases are appended,
+# Twenty-three seeded regressions, seven controls, and one calibration case —
+# twenty-two regressions on the Postgres-backed shop-api, one on the
+# MySQL-backed stock-api. Case numbers are positions in this file: new cases are appended,
 # never inserted. The calibration case (case 19) has noise no normalize rule
 # covers and sets `requires_measured_suppression: true`: it passes only when
 # calibration measured that noise and suppressed it, and reports a false
@@ -246,4 +246,26 @@ cases:
   # Control: the cart lines are inserted in one batch, same rows and positions.
   - manifest: demo/manifests/bench28-batch-line-inserts.yaml
     label: "Control: cart lines are inserted in one batch"
+    expected: []
+
+  # meta.status is stored as "open" instead of "paid", in a JSONB column that
+  # also holds a clock value and a set-ordered tag list.
+  - manifest: demo/manifests/bench29-meta-status-overwritten.yaml
+    label: "Postgres: a cart's meta.status is overwritten, beside a noisy field"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # meta.status
+
+  # The "express" tag is filtered out: three tags stored where base stores four.
+  - manifest: demo/manifests/bench30-meta-drops-a-tag.yaml
+    label: "Postgres: one tag goes missing from a set-ordered JSON list"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # meta.tags[*], one element gone
+
+  # Control: the same tags, stored sorted instead of in set order.
+  - manifest: demo/manifests/bench31-meta-sorted-tags.yaml
+    label: "Control: a cart's tags are stored sorted"
     expected: []
