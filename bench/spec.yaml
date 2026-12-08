@@ -1,8 +1,9 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Fifteen seeded regressions, three controls, and one calibration case —
-# fourteen regressions on the Postgres-backed shop-api, one on the MySQL-backed
-# stock-api. The calibration case (the last) has noise no normalize rule
+# Twenty-one seeded regressions, six controls, and one calibration case —
+# twenty regressions on the Postgres-backed shop-api, one on the MySQL-backed
+# stock-api. Case numbers are positions in this file: new cases are appended,
+# never inserted. The calibration case (case 19) has noise no normalize rule
 # covers and sets `requires_measured_suppression: true`: it passes only when
 # calibration measured that noise and suppressed it, and reports a false
 # positive under --calibration-runs 1. Each case names a manifest,
@@ -175,3 +176,74 @@ cases:
     label: "Calibration: a random code no rule covers is measured as noise"
     expected: []
     requires_measured_suppression: true
+
+  # -- Identity: seeded ids, generated ids, order and type ------------------
+  #
+  # Each of these is a shape of change the engine before identity-aware
+  # matching (86435ed) missed or misreported; the manifest's header says how.
+  # The products table is seeded with fixed ids; cart and line ids are fresh
+  # on every run.
+
+  # The suggestion names SHOE-42 instead of PEN-GEL: one seeded id swapped for
+  # another in the same place, everything else identical.
+  - manifest: demo/manifests/bench20-suggest-wrong-product.yaml
+    label: "HTTP: the suggestion points at a different product"
+    expected:
+      - surface: http
+        type: body_change      # product_id points at a different product
+
+  # MUG-BLUE's line is stored with MUG-BLACK's id. The finding is that one
+  # line, modified: its product_id.
+  - manifest: demo/manifests/bench21-line-wrong-product.yaml
+    label: "Postgres: a cart line is stored against the wrong product"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # one line's product_id
+
+  # HAT-RED's line is clamped from 3 to 2; the other three lines are the same.
+  - manifest: demo/manifests/bench22-line-qty-cap.yaml
+    label: "Postgres: one cart line's quantity is clamped to 2"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # one line's qty
+
+  # Reserving skips the first line, MUG-BLACK, whose id sorts first.
+  - manifest: demo/manifests/bench23-reserve-skips-first-line.yaml
+    label: "Postgres: reserving never takes the first line off the shelf"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # MUG-BLACK's stock, and nothing else
+
+  # in_stock: true becomes in_stock: 1.
+  - manifest: demo/manifests/bench24-in-stock-as-int.yaml
+    label: "HTTP: in_stock comes back as 1 instead of true"
+    expected:
+      - surface: http
+        type: body_change      # true -> 1
+
+  # SOCKS-WOOL's subtotal is rounded from 950 to 1000, in a list whose order
+  # changes from one app start to the next.
+  - manifest: demo/manifests/bench25-lines-subtotal-rounded.yaml
+    label: "HTTP: one line's subtotal is rounded, in a list with no fixed order"
+    expected:
+      - surface: http
+        type: body_change      # one line's subtotal, in a list with no fixed order
+
+  # Control: the suggestion's keys are written in another order.
+  - manifest: demo/manifests/bench26-reorder-suggestion-keys.yaml
+    label: "Control: the suggestion's keys come back in another order"
+    expected: []
+
+  # Control: the warehouse call moves into a helper; its body carries the
+  # run's fresh reservation and cart ids.
+  - manifest: demo/manifests/bench27-extract-reserve-helper.yaml
+    label: "Control: the warehouse call is extracted into a helper"
+    expected: []
+
+  # Control: the cart lines are inserted in one batch, same rows and positions.
+  - manifest: demo/manifests/bench28-batch-line-inserts.yaml
+    label: "Control: cart lines are inserted in one batch"
+    expected: []
