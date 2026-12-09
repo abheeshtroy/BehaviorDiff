@@ -110,6 +110,44 @@ behaviordiff --init ./your-app --base-ref main --target-ref your-branch
 
 It scans the repo, reads the route handlers, and writes a `behaviordiff.yaml` with workflows that match the actual request schemas.
 
+**What is detected, and by what.** The database is decided by code, not by the
+model. The scan looks for each supported database's driver in the dependency
+files (`requirements*.txt`, `pyproject.toml`, `Pipfile`, `package.json`,
+`go.mod`, `Gemfile`), its image in a docker-compose file, and its connection
+URL in source, `.env*` and config files: any of these is strong evidence. An
+import that is common elsewhere too (Python's built-in `sqlite3`) is weak.
+Test code (`tests/`, `test/`, `spec/`, `test_*.py`, `*_test.py`, `*_test.go`,
+`conftest.py`, `*.test.*`, `*.spec.*`), development dependencies and in-memory
+URLs are never evidence.
+
+| The scan finds | The manifest gets |
+|---|---|
+| strong evidence for exactly one database | that `database.type` |
+| no strong evidence, weak evidence for exactly one | that `database.type`, with a `# TODO: confirm` naming the evidence |
+| nothing, or several databases | no database section, and a `# TODO` listing each candidate with its `file:line` |
+
+The code also sets `database.seed` (a seed file in the database's format,
+`.sql` or MongoDB's `.json`, preferring one named like a seed; otherwise
+`seed.sql` / `seed.json` with a TODO to create it) and, for MongoDB,
+`database.name` when the code uses a literal database name (`client["shop"]`).
+The model proposes the workflows, `observe_datasets` (from the tables or
+collections the scan found) and `normalize`.
+
+**What you must check.** Read every `# TODO:` line. Besides the ones above:
+
+- code that chooses its own database location instead of reading the engine's
+  env vars (a SQLite `connect("./app.db")`, a literal MongoDB database name) is
+  listed by `file:line`: each version would share that location, or miss the
+  database the engine seeded. Make it read the env var.
+- an app that reads none of the env vars the engine sets for its database
+  (`DATABASE_URL`, `PGHOST`..., `MYSQL_HOST`..., `MONGODB_URI`/`MONGODB_DB`,
+  `SQLITE_PATH`) is warned about. A settings class that reads them implicitly
+  is invisible to the scan; ignore the warning then.
+- the workflows and observed datasets are proposals: run them once against
+  the same ref on both sides (`--base-ref main --target-ref main`); it should
+  report no findings. `normalize.calibration_runs: 1` makes that first run
+  quicker, with noise suppressed by the manifest's rules alone.
+
 You can also write a manifest yourself; see the [manifest contract](#manifest-contract).
 
 ### 2. Run a comparison

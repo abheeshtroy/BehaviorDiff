@@ -15,6 +15,7 @@ from unittest.mock import patch
 import anthropic
 import httpx
 import pytest
+import yaml
 from structlog.testing import capture_logs
 
 from ai.manifest_gen import (
@@ -23,6 +24,9 @@ from ai.manifest_gen import (
     generate_manifest,
     scan_repo,
 )
+from engine.datastores.base import DatastoreAdapter, OnboardingSignals
+from engine.datastores.registry import register_adapter, unregister_adapter
+from engine.manifest import parse_manifest
 
 DOCKERFILE = """\
 FROM python:3.12-slim
@@ -55,6 +59,11 @@ async def checkout(payload: dict):
     await db.execute("INSERT INTO orders (cart_id) VALUES ($1)", payload["cart_id"])
     return {"status": "ok"}
 '''
+
+REQUIREMENTS = """\
+fastapi>=0.115
+psycopg[binary]>=3.2
+"""
 
 SEED_SQL = """\
 CREATE TABLE carts (id UUID PRIMARY KEY);
@@ -108,6 +117,7 @@ def sample_repo(tmp_path: Path) -> Path:
     _write(tmp_path, "Dockerfile", DOCKERFILE)
     _write(tmp_path, "app/main.py", APP_PY)
     _write(tmp_path, "seed.sql", SEED_SQL)
+    _write(tmp_path, "requirements.txt", REQUIREMENTS)
     return tmp_path
 
 
@@ -137,6 +147,11 @@ def _events(logs: list[dict], event: str) -> list[dict]:
     return [entry for entry in logs if entry.get("event") == event]
 
 
+def _without_comments(text: str) -> str:
+    """The document with its comment lines (the scan's TODOs among them) and blank lines removed."""
+    return "\n".join(line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+
+
 # --- scan_repo ----------------------------------------------------------------
 
 
@@ -151,7 +166,7 @@ def test_scan_repo_extracts_everything_from_a_populated_repo(sample_repo: Path):
         "POST /api/carts",
         "POST /api/checkout",
     ]
-    assert set(context.tables) == {"carts", "orders"}
+    assert set(context.datasets) == {"carts", "orders"}
     assert context.seed_files == ["seed.sql"]
     assert context.app_port == 8000
     assert context.start_command == "uvicorn app:app --host 0.0.0.0"
@@ -201,7 +216,7 @@ def test_scan_repo_on_empty_directory_returns_empty_context(tmp_path: Path):
 
     assert context.dockerfile is None
     assert context.routes == []
-    assert context.tables == []
+    assert context.datasets == []
     assert context.seed_files == []
     assert context.app_port is None
     assert context.start_command is None
@@ -221,7 +236,7 @@ def test_scan_repo_skips_vendored_directories(sample_repo: Path):
     assert "GET /vendored" not in context.routes
     assert "POST /from-node-modules" not in context.routes
     assert "GET /cached" not in context.routes
-    assert "vendored_table" not in context.tables
+    assert "vendored_table" not in context.datasets
     assert context.seed_files == ["seed.sql"]
 
 
@@ -259,7 +274,7 @@ def test_scan_repo_finds_orm_table_declarations(tmp_path: Path):
     )
     _write(tmp_path, "migrate.py", 'op.create_table("refunds")\n')
 
-    assert set(scan_repo(str(tmp_path)).tables) == {"orders", "payments", "refunds"}
+    assert set(scan_repo(str(tmp_path)).datasets) == {"orders", "payments", "refunds"}
 
 
 def test_scan_repo_finds_seed_files_in_subdirectories(tmp_path: Path):
@@ -270,7 +285,7 @@ def test_scan_repo_finds_seed_files_in_subdirectories(tmp_path: Path):
 
     # os.walk yields a directory's own files before descending into it.
     assert context.seed_files == ["db/seed.sql", "db/fixtures/extra.sql"]
-    assert set(context.tables) == {"carts", "orders"}
+    assert set(context.datasets) == {"carts", "orders"}
 
 
 def test_scan_repo_falls_back_to_port_flag_when_expose_is_absent(tmp_path: Path):
@@ -364,7 +379,8 @@ def test_valid_manifest_yaml_is_returned(sample_repo: Path):
     with _patch_client(stub):
         result = generate_manifest(str(sample_repo))
 
-    assert result.strip() == VALID_MANIFEST.strip()
+    # The scan rewrites the database section in its own layout; the content is the model's.
+    assert yaml.safe_load(result) == yaml.safe_load(VALID_MANIFEST)
 
 
 def test_generated_manifest_is_validated(sample_repo: Path):
@@ -377,36 +393,37 @@ def test_generated_manifest_is_validated(sample_repo: Path):
     assert _events(logs, "generated_manifest_valid")
 
 
-def test_invalid_manifest_is_still_returned_with_a_warning(sample_repo: Path):
-    # Valid YAML, but `app` is missing every required field.
+def test_invalid_manifest_is_still_returned_with_a_warning(tmp_path: Path):
+    # Valid YAML, but `app` is missing every required field. The repo has no
+    # database, so the scan adds only a TODO comment.
     broken = "app:\n  name: shop-api\ncompare:\n  base_ref: main\n"
     stub = _StubClient(text=broken)
     with _patch_client(stub), capture_logs() as logs:
-        result = generate_manifest(str(sample_repo))
+        result = generate_manifest(str(tmp_path))
 
-    assert result.strip() == broken.strip()
+    assert _without_comments(result) == broken.strip()
     (warning,) = _events(logs, "generated_manifest_invalid")
     assert warning["stage"] == "schema"
     assert warning["log_level"] == "warning"
 
 
-def test_unparseable_yaml_is_still_returned_with_a_warning(sample_repo: Path):
+def test_unparseable_yaml_is_still_returned_with_a_warning(tmp_path: Path):
     broken = "app: [unclosed\n  - nope\n"
     stub = _StubClient(text=broken)
     with _patch_client(stub), capture_logs() as logs:
-        result = generate_manifest(str(sample_repo))
+        result = generate_manifest(str(tmp_path))
 
-    assert result.strip() == broken.strip()
+    assert _without_comments(result) == broken.strip()
     (warning,) = _events(logs, "generated_manifest_invalid")
     assert warning["stage"] == "yaml"
 
 
-def test_empty_yaml_document_is_still_returned_with_a_warning(sample_repo: Path):
+def test_empty_yaml_document_is_still_returned_with_a_warning(tmp_path: Path):
     stub = _StubClient(text="# nothing but a comment\n")
     with _patch_client(stub), capture_logs() as logs:
-        result = generate_manifest(str(sample_repo))
+        result = generate_manifest(str(tmp_path))
 
-    assert result.strip() == "# nothing but a comment"
+    assert result.startswith("# nothing but a comment\n")
     (warning,) = _events(logs, "generated_manifest_invalid")
     assert warning["stage"] == "yaml"
 
@@ -533,3 +550,374 @@ def test_missing_repo_raises_before_calling_the_api(tmp_path: Path):
             generate_manifest(str(tmp_path / "nope"))
 
     assert stub.calls == []
+
+
+# --- database detection -------------------------------------------------------
+#
+# The scan, not the model, decides database.type, from the evidence each
+# registered adapter recognizes (DatastoreAdapter.onboarding). Every test that
+# generates a manifest checks that it parses.
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+# What a model might answer, database section and all; the scan replaces that
+# section's type, seed and name.
+MODEL_REPLY = """\
+app:
+  name: some-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+
+# TODO: the model's own note on the database section
+database:
+  type: postgres
+  seed: seed.sql
+  observe_datasets:
+    - orders
+  unordered_lists:
+    orders: ["tags"]
+
+compare:
+  base_ref: main
+  target_ref: HEAD
+  repo: .
+
+workflows:
+  - name: health
+    steps:
+      - method: GET
+        path: /health
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+"""
+
+MODEL_REPLY_WITHOUT_DATABASE = """\
+app:
+  name: some-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+
+compare:
+  base_ref: main
+  target_ref: HEAD
+  repo: .
+
+workflows:
+  - name: health
+    steps:
+      - method: GET
+        path: /health
+"""
+
+
+def _generate(repo: Path, reply: str = MODEL_REPLY) -> tuple[str, dict]:
+    """generate_manifest against a mocked model; the result must parse as a manifest."""
+    stub = _StubClient(text=reply)
+    with _patch_client(stub):
+        result = generate_manifest(str(repo))
+    data = yaml.safe_load(result)
+    parse_manifest(data, source="<generated manifest>")
+    return result, data
+
+
+def _todos(manifest_yaml: str) -> list[str]:
+    """The TODO comments, each with its wrapped continuation lines joined back on."""
+    todos: list[str] = []
+    for line in manifest_yaml.splitlines():
+        if line.startswith("# TODO: "):
+            todos.append(line.removeprefix("# TODO: "))
+        elif line.startswith("#   ") and todos:
+            todos[-1] += " " + line.removeprefix("#   ")
+    return todos
+
+
+@pytest.mark.parametrize(
+    ("app", "expected", "confirmed"),
+    [
+        ("shop-api", "postgres", True),
+        ("stock-api-mysql", "mysql", True),
+        ("orders-api-mongo", "mongodb", True),
+        # Only the standard library's sqlite3 says so: chosen, to be confirmed.
+        ("tasks-api-sqlite", "sqlite", False),
+    ],
+)
+def test_each_demo_app_is_detected_as_its_own_database(app: str, expected: str, confirmed: bool):
+    repo = PROJECT_ROOT / "demo" / app
+
+    decision = scan_repo(str(repo)).database
+    assert decision.type == expected
+    assert decision.confirmed is confirmed
+    # Each demo app reads the engine's env vars and names no location of its own.
+    assert decision.location_hints == []
+    assert decision.env_names_read
+
+    result, data = _generate(repo)
+    assert data["database"]["type"] == expected
+    assert data["database"]["seed"] == ("seed.json" if expected == "mongodb" else "seed.sql")
+    assert (repo / data["database"]["seed"]).is_file()
+    todos = _todos(result)
+    if confirmed:
+        assert todos == []
+    else:
+        (todo,) = todos
+        assert todo.startswith("confirm database.type sqlite")
+        assert "app/db.py:14 (import sqlite3)" in todo
+
+
+def test_a_test_only_database_is_not_evidence(tmp_path: Path):
+    _write(tmp_path, "requirements.txt", "fastapi\npsycopg[binary]>=3.2\n")
+    _write(tmp_path, "app/db.py", 'import os\nDSN = os.environ["DATABASE_URL"]\n')
+    # Every kind of test code, each using sqlite3.
+    _write(tmp_path, "tests/test_db.py", 'import sqlite3\nsqlite3.connect("test.db")\n')
+    _write(tmp_path, "app/spec/helpers.py", "import sqlite3\n")
+    _write(tmp_path, "conftest.py", 'import sqlite3\nURL = "sqlite:///./test.db"\n')
+    _write(tmp_path, "app/db_test.py", "import sqlite3\n")
+    _write(tmp_path, "web/db.test.js", 'const url = "mongodb://localhost/test";\n')
+    _write(tmp_path, "requirements-test.txt", "pymongo\n")
+    _write(tmp_path, "seed.sql", "CREATE TABLE orders (id INT PRIMARY KEY);\n")
+
+    decision = scan_repo(str(tmp_path)).database
+
+    assert decision.type == "postgres"
+    assert decision.confirmed
+    assert [c.type for c in decision.candidates] == ["postgres"]
+    _, data = _generate(tmp_path)
+    assert data["database"]["type"] == "postgres"
+
+
+def test_an_in_memory_database_url_is_not_evidence(tmp_path: Path):
+    _write(tmp_path, "app/cache.py", 'CACHE = "sqlite:///:memory:"\n')
+
+    assert scan_repo(str(tmp_path)).database.candidates == []
+
+
+def test_two_databases_with_strong_evidence_are_never_guessed_between(tmp_path: Path):
+    _write(tmp_path, "requirements.txt", "psycopg[binary]\npymongo>=4.8\n")
+    _write(tmp_path, "app/main.py", 'from fastapi import FastAPI\napp = FastAPI()\n')
+    # Weak evidence for one of them doesn't break the tie.
+    _write(tmp_path, "app/db.py", "import psycopg\n")
+
+    result, data = _generate(tmp_path)
+
+    assert "database" not in data
+    assert scan_repo(str(tmp_path)).database.type is None
+    todos = _todos(result)
+    assert todos[0].startswith("database.type not set: 2 databases have strong evidence")
+    assert "candidate postgres: requirements.txt:1 (dependency psycopg)" in todos
+    assert "candidate mongodb: requirements.txt:2 (dependency pymongo)" in todos
+
+
+def test_a_repo_with_no_database_gets_no_database_section(tmp_path: Path):
+    _write(tmp_path, "app/main.py", '@app.get("/health")\ndef health(): ...\n')
+
+    result, data = _generate(tmp_path)
+
+    assert "database" not in data
+    (todo,) = _todos(result)
+    assert todo.startswith("no database was detected")
+    # The model's own note on the section it wrote goes with that section.
+    assert "the model's own note" not in result
+
+
+def test_a_sqlite3_import_alone_chooses_sqlite_to_be_confirmed(tmp_path: Path):
+    _write(
+        tmp_path,
+        "app/db.py",
+        'import os\nimport sqlite3\n\nconn = sqlite3.connect(os.environ.get("SQLITE_PATH", "app.db"))\n',
+    )
+    _write(tmp_path, "schema.sql", "CREATE TABLE notes (id INTEGER PRIMARY KEY);\n")
+
+    result, data = _generate(tmp_path)
+
+    assert data["database"]["type"] == "sqlite"
+    assert data["database"]["seed"] == "schema.sql"
+    todos = _todos(result)
+    assert todos[0] == (
+        "confirm database.type sqlite: it was chosen only from app/db.py:2 (import sqlite3), which is common "
+        "in apps that keep their state elsewhere (tests, caches, scripts)."
+    )
+    assert "confirm schema.sql is the seed every run starts from." in todos
+    # It reads SQLITE_PATH, so no location hint and no env warning.
+    assert len(todos) == 2
+
+
+def test_a_mariadb_compose_image_chooses_mysql(tmp_path: Path):
+    _write(
+        tmp_path,
+        "docker-compose.yml",
+        "services:\n  db:\n    image: mariadb:11.4\n  app:\n    build: .\n",
+    )
+    _write(tmp_path, "app/db.py", 'import os\nHOST = os.getenv("MYSQL_HOST")\n')
+
+    decision = scan_repo(str(tmp_path)).database
+
+    assert decision.type == "mysql"
+    assert decision.confirmed
+    assert [str(e) for e in decision.candidates[0].strong] == ["docker-compose.yml:3 (image mariadb)"]
+    result, data = _generate(tmp_path)
+    assert data["database"]["type"] == "mysql"
+    # No seed in the repo: the adapter's default, with a TODO to create it.
+    assert data["database"]["seed"] == "seed.sql"
+    assert any(todo.startswith("no seed file (.sql) was found; create seed.sql") for todo in _todos(result))
+
+
+def test_dependencies_are_read_from_every_kind_of_dependency_file(tmp_path: Path):
+    cases = {
+        "pyproject.toml": ('[project]\ndependencies = ["asyncpg>=0.29"]\n', "postgres"),
+        "Pipfile": ('[packages]\nmotor = "*"\n\n[dev-packages]\npsycopg2 = "*"\n', "mongodb"),
+        "package.json": ('{"dependencies": {"mysql2": "^3"}, "devDependencies": {"pg": "^8"}}', "mysql"),
+        "go.mod": ("module x\n\nrequire (\n\tgithub.com/mattn/go-sqlite3 v1.14.22\n)\n", "sqlite"),
+        "Gemfile": ("gem 'pg'\ngroup :test do\n  gem 'sqlite3'\nend\n", "postgres"),
+    }
+    for filename, (content, expected) in cases.items():
+        repo = tmp_path / filename.replace(".", "-")
+        _write(repo, filename, content)
+        decision = scan_repo(str(repo)).database
+        assert (decision.type, decision.confirmed) == (expected, True), filename
+        # Development and test dependencies are not evidence.
+        assert [c.type for c in decision.candidates] == [expected], filename
+
+
+def test_the_scan_overrides_the_database_the_model_wrote(tmp_path: Path):
+    _write(tmp_path, "requirements.txt", "pymongo>=4.8\n")
+    _write(
+        tmp_path,
+        "app/db.py",
+        'import os\nfrom pymongo import MongoClient\n\nclient = MongoClient(os.environ["MONGODB_URI"])\n'
+        'db = client[os.environ.get("MONGODB_DB", "orders")]\n\n'
+        'def add(order):\n    db.orders.insert_one(order)\n    db["order_events"].insert_one({"order": 1})\n',
+    )
+    _write(tmp_path, "seed.json", '{"collections": {}}\n')
+
+    context = scan_repo(str(tmp_path))
+    assert context.datasets == ["order_events", "orders"]
+
+    # MODEL_REPLY says postgres and seed.sql.
+    result, data = _generate(tmp_path)
+
+    assert data["database"] == {
+        "type": "mongodb",
+        "seed": "seed.json",
+        # The model's proposals are kept.
+        "observe_datasets": ["orders"],
+        "unordered_lists": {"orders": ["tags"]},
+    }
+    assert "the model's own note" not in result
+    # The rest of the model's document is untouched.
+    assert data["normalize"] == {"ignore_fields": ["*.created_at"]}
+    assert _todos(result) == []
+
+
+def test_the_scan_writes_a_database_section_the_model_left_out(tmp_path: Path):
+    _write(tmp_path, "requirements.txt", "psycopg\n")
+    _write(tmp_path, "app/db.py", 'import os\nDSN = os.environ["DATABASE_URL"]\n')
+
+    result, data = _generate(tmp_path, MODEL_REPLY_WITHOUT_DATABASE)
+
+    assert data["database"] == {"type": "postgres", "seed": "seed.sql"}
+    # Placed before compare, where a hand-written manifest has it.
+    assert result.index("database:") < result.index("compare:")
+
+
+def test_a_sqlite_app_that_names_its_own_file_is_told_to_read_the_env_var(tmp_path: Path):
+    _write(tmp_path, "requirements.txt", "aiosqlite\n")
+    _write(tmp_path, "app/db.py", 'import sqlite3\n\n\ndef connect():\n    return sqlite3.connect("./app.db")\n')
+    _write(tmp_path, "seed.sql", "CREATE TABLE notes (id INTEGER PRIMARY KEY);\n")
+
+    result, data = _generate(tmp_path)
+
+    assert data["database"]["type"] == "sqlite"
+    todos = _todos(result)
+    assert (
+        "app/db.py:5 opens the database file './app.db' named in the code; read SQLITE_PATH (or "
+        "DATABASE_URL) instead, which the engine sets to each version's own file (/data/app.db)."
+    ) in todos
+    assert any(todo.startswith("the app reads none of the env vars the engine sets for SQLite") for todo in todos)
+
+
+def test_a_sqlite_app_reading_sqlite_path_gets_no_warning(tmp_path: Path):
+    _write(tmp_path, "requirements.txt", "aiosqlite\n")
+    _write(
+        tmp_path,
+        "app/db.py",
+        'import os\nimport sqlite3\n\nPATH = os.environ.get("SQLITE_PATH", "./app.db")\n'
+        "conn = sqlite3.connect(PATH)\nother = sqlite3.connect(os.environ['SQLITE_PATH'])\n",
+    )
+    _write(tmp_path, "seed.sql", "CREATE TABLE notes (id INTEGER PRIMARY KEY);\n")
+
+    result, _ = _generate(tmp_path)
+
+    assert scan_repo(str(tmp_path)).database.location_hints == []
+    assert _todos(result) == []
+
+
+def test_a_mongodb_app_with_a_literal_database_name_gets_database_name(tmp_path: Path):
+    _write(tmp_path, "requirements.txt", "pymongo\n")
+    _write(
+        tmp_path,
+        "app/db.py",
+        'import os\nfrom pymongo import MongoClient\n\nclient = MongoClient(os.environ["MONGODB_URI"])\n'
+        'db = client["shop"]\n',
+    )
+    _write(tmp_path, "seed.json", '{"collections": {}}\n')
+
+    result, data = _generate(tmp_path)
+
+    assert data["database"]["type"] == "mongodb"
+    assert data["database"]["name"] == "shop"
+    assert (
+        "app/db.py:5 uses the database 'shop' named in the code; database.name is set to it, or read "
+        "MONGODB_DB, which the engine sets to database.name."
+    ) in _todos(result)
+
+
+def test_the_prompt_leaves_the_database_to_the_code(sample_repo: Path):
+    stub = _StubClient(text=VALID_MANIFEST)
+    with _patch_client(stub):
+        generate_manifest(str(sample_repo))
+
+    (call,) = stub.calls
+    assert "the code chooses the database" in call["system"]
+    assert "appears to use" not in call["system"]
+    content = call["messages"][0]["content"]
+    assert "Database (decided by the scan): Postgres, database.type postgres, seed seed.sql" in content
+    assert "Datasets referenced:\n- carts\n- orders" in content
+
+
+def test_the_prompt_says_when_no_database_was_decided(tmp_path: Path):
+    stub = _StubClient(text=MODEL_REPLY_WITHOUT_DATABASE)
+    with _patch_client(stub):
+        generate_manifest(str(tmp_path))
+
+    assert "Database: the scan decided on none. Omit the database section." in stub.calls[0]["messages"][0]["content"]
+
+
+def test_an_adapter_without_onboarding_signals_is_never_detected(tmp_path: Path):
+    class _Silent(DatastoreAdapter):
+        name = "silentstore"
+        label = "Silent"
+        default_image = "silent:1"
+
+        def provision(self, ctx, version_label): raise NotImplementedError
+        def wait_ready(self, instance): raise NotImplementedError
+        def seed(self, instance, seed_path): raise NotImplementedError
+        def reset(self, instance): raise NotImplementedError
+        def app_environment(self, instance): raise NotImplementedError
+        def host_dsn(self, instance): raise NotImplementedError
+        def observer(self, dsn): raise NotImplementedError
+        def validate_dsn(self, dsn): raise NotImplementedError
+
+    adapter = _Silent()
+    assert adapter.onboarding() == OnboardingSignals()
+    assert adapter.location_hints({"app.py": "silentstore://anything"}) == []
+
+    register_adapter(adapter)
+    try:
+        _write(tmp_path, "requirements.txt", "silentstore\n")
+        assert scan_repo(str(tmp_path)).database.candidates == []
+    finally:
+        unregister_adapter(adapter.name)

@@ -356,12 +356,24 @@ def _print_scan(context, repo_path: Path) -> None:
     for route in context.routes:
         print(f"      {route}")
 
-    print(f"    Tables:      {len(context.tables)}")
-    for table in context.tables:
-        print(f"      {table}")
+    decision = context.database
+    if decision.type is not None:
+        how = "" if decision.confirmed else " (weak evidence: confirm it)"
+        print(f"    Database:    {decision.type}{how}, seed {decision.seed}")
+    else:
+        print("    Database:    none decided")
+    for candidate in decision.candidates:
+        for evidence in candidate.strong or candidate.weak:
+            print(f"      {candidate.type}: {evidence}")
 
-    if context.seed_files:
-        print(f"    SQL files:   {', '.join(context.seed_files)}")
+    print(f"    Datasets:    {len(context.datasets)}")
+    for dataset in context.datasets:
+        print(f"      {dataset}")
+
+    if decision.todos:
+        print("    To check (written as TODOs in the manifest):")
+        for todo in decision.todos:
+            print(f"      - {todo}")
     if context.healthcheck_candidates:
         print(f"    Healthcheck: {', '.join(context.healthcheck_candidates)}")
 

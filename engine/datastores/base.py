@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ClassVar
+
+from pydantic import BaseModel, ConfigDict
 
 if TYPE_CHECKING:
     from docker import DockerClient
@@ -60,6 +63,54 @@ class ProvisionContext:
     # The manifest's database.name; only an adapter whose validate_database_name
     # accepts another name ever sees one.
     database_name: str = DEFAULT_DATABASE_NAME
+
+
+class OnboardingSignals(BaseModel):
+    """What in a repository says an app uses this database, for `--init`.
+
+    The manifest generator (ai/manifest_gen.py) decides database.type from
+    these, deterministically; the model never chooses it. Every pattern is
+    applied to files that are not test code.
+    """
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    # Full-matched against each dependency name declared in requirements*.txt,
+    # pyproject.toml, Pipfile, package.json, go.mod and Gemfile, lowercased with
+    # "_" read as "-" and any extras ("[binary]") dropped: the drivers.
+    dependency_patterns: tuple[re.Pattern[str], ...] = ()
+    # Full-matched against a docker-compose service's image, without its tag.
+    image_patterns: tuple[re.Pattern[str], ...] = ()
+    # Searched for in source, .env* and config files: connection-string schemes.
+    url_patterns: tuple[re.Pattern[str], ...] = ()
+    # Searched for in source: imports or calls that suggest this database but
+    # are common elsewhere too (the standard library's sqlite3, say). Weak
+    # evidence alone decides nothing without a confirmation TODO.
+    weak_patterns: tuple[re.Pattern[str], ...] = ()
+    # Searched for in source and seed files: how code names this database's
+    # datasets. Each has a group named "dataset".
+    dataset_patterns: tuple[re.Pattern[str], ...] = ()
+    # The env vars app_environment sets, so an app that reads none can be warned.
+    env_names: tuple[str, ...] = ()
+    # The seed formats seed() accepts, e.g. (".sql",), and the seed file name
+    # a generated manifest uses when the repository has none.
+    seed_suffixes: tuple[str, ...] = ()
+    default_seed: str | None = None
+
+
+class LocationHint(BaseModel):
+    """Code that picks its own database location instead of the one the engine gives it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    file: str
+    line: int
+    # What the code does and what to change, e.g. "connects to the literal path
+    # './app.db'; read SQLITE_PATH instead".
+    message: str
+    # A literal database name the code uses, when the adapter can run a
+    # database of that name (database.name); None otherwise.
+    database_name: str | None = None
 
 
 @dataclass
@@ -156,3 +207,15 @@ class DatastoreAdapter(ABC):
         is a library, so the version is the reader's, not the app image's.
         """
         return None
+
+    def onboarding(self) -> OnboardingSignals:
+        """How `--init` recognizes an app that uses this database. Default: no signals, never detected."""
+        return OnboardingSignals()
+
+    def location_hints(self, sources: Mapping[str, str]) -> list[LocationHint]:
+        """Code in sources (repository-relative path -> text, test code excluded) that
+        chooses its own database location instead of reading the engine's env vars.
+
+        Default: none.
+        """
+        return []

@@ -37,6 +37,7 @@ import datetime as dt
 import re
 import time
 from dataclasses import dataclass
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,16 @@ from pymongo.errors import OperationFailure, PyMongoError
 
 from engine.containers import tail_logs
 from engine.datastores._server import LOOPBACK, ServerInstance, start_server_container
-from engine.datastores.base import DEFAULT_DATABASE_NAME, DatastoreAdapter, DatastoreDsnError, Instance, ProvisionContext
+from engine.datastores._onboarding import literal_hits
+from engine.datastores.base import (
+    DEFAULT_DATABASE_NAME,
+    DatastoreAdapter,
+    DatastoreDsnError,
+    Instance,
+    LocationHint,
+    OnboardingSignals,
+    ProvisionContext,
+)
 from engine.errors import OrchestratorError
 from engine.observers.datastore import DatastoreObserver, DatastoreObserverError
 from engine.observers.mongodb import SYSTEM_DATABASES, MongoObserver, parse_dsn
@@ -72,6 +82,50 @@ _OBJECT_ID_HEX = re.compile(r"^[0-9a-f]{24}\Z")
 # What a database name may not contain, on any platform MongoDB runs on.
 _DATABASE_NAME_FORBIDDEN = set('/\\. "$*<>:|?\x00')
 _DATABASE_NAME_MAX_BYTES = 63
+
+_NAME = r"[A-Za-z_][\w.-]*"
+_ONBOARDING = OnboardingSignals(
+    dependency_patterns=tuple(
+        re.compile(p)
+        for p in (
+            r"pymongo",
+            r"motor",
+            r"mongoengine",
+            r"beanie",
+            r"odmantic",
+            r"mongodb",  # the Node driver
+            r"mongoose",
+            r"mongo(id)?",  # the Ruby driver and ODM
+            r"go\.mongodb\.org/mongo-driver(/v\d+)?",
+        )
+    ),
+    image_patterns=(re.compile(r"(.*/)?(mongo|mongodb|mongodb-community-server|mongodb-enterprise-server)"),),
+    url_patterns=(re.compile(r"\bmongodb(?:\+srv)?://"),),
+    weak_patterns=(re.compile(r"^\s*(?:import|from)\s+(?:pymongo|motor|bson)\b", re.MULTILINE),),
+    dataset_patterns=(
+        # db["orders"], database()["orders"]
+        re.compile(rf"""\b(?:db|database)(?:\(\))?\s*\[\s*['"](?P<dataset>{_NAME})['"]\s*\]"""),
+        # db.get_collection("orders"), db.collection("orders") (Node), db.Collection("orders") (Go)
+        re.compile(rf"""\.(?:get_collection|collection|Collection)\s*\(\s*['"](?P<dataset>{_NAME})['"]"""),
+        # db.orders.insert_one(...), database().orders.find(...)
+        re.compile(
+            r"\b(?:db|database\(\))\.(?P<dataset>[A-Za-z_]\w*)\."
+            r"(?:find|insert|update|delete|replace|aggregate|count|distinct|bulk_write|create_index)\w*\s*\("
+        ),
+    ),
+    env_names=("DATABASE_URL", "MONGODB_URI", "MONGODB_URL", "MONGO_URL", "MONGO_URI", "MONGODB_DB", "MONGO_DB"),
+    seed_suffixes=(".json",),
+    default_seed="seed.json",
+)
+
+# A database named by a literal: client["shop"], MongoClient(...)["shop"],
+# client.get_database("shop"), client.db("shop") (Node), client.Database("shop")
+# (Go), or a mongodb:// URL with a database path.
+_LITERAL_NAMES = (
+    re.compile(rf"""(?:\b\w*client\w*|MongoClient\([^)]*\))\s*\[\s*['"](?P<name>{_NAME})['"]\s*\]""", re.IGNORECASE),
+    re.compile(rf"""\.(?:get_database|db|Database)\s*\(\s*['"](?P<name>{_NAME})['"]"""),
+    re.compile(r"""\bmongodb(?:\+srv)?://[^/'"\s]+/(?P<name>[A-Za-z_][\w-]*)"""),
+)
 
 
 @dataclass
@@ -199,6 +253,42 @@ class MongoAdapter(DatastoreAdapter):
 
     def observer(self, dsn: str) -> DatastoreObserver:
         return MongoObserver(dsn)
+
+    def onboarding(self) -> OnboardingSignals:
+        return _ONBOARDING
+
+    def location_hints(self, sources: Mapping[str, str]) -> list[LocationHint]:
+        """A database the code names itself instead of reading MONGODB_DB; database.name can run it under that name."""
+        hints: list[LocationHint] = []
+        for pattern in _LITERAL_NAMES:
+            for path, line, match in literal_hits(sources, pattern):
+                name = match.group("name")
+                try:
+                    self.validate_database_name(name)
+                except ValueError as exc:
+                    hints.append(
+                        LocationHint(
+                            file=path,
+                            line=line,
+                            message=(
+                                f"uses the database {name!r} named in the code, which database.name can't be "
+                                f"({exc}); read MONGODB_DB instead"
+                            ),
+                        )
+                    )
+                    continue
+                hints.append(
+                    LocationHint(
+                        file=path,
+                        line=line,
+                        message=(
+                            f"uses the database {name!r} named in the code; database.name is set to it, "
+                            f"or read MONGODB_DB, which the engine sets to database.name"
+                        ),
+                        database_name=name,
+                    )
+                )
+        return sorted(hints, key=lambda hint: (hint.file, hint.line))
 
     def validate_dsn(self, dsn: str) -> None:
         try:
