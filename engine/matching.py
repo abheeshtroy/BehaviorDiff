@@ -136,18 +136,21 @@ def has_list(value: Any) -> bool:
 
 
 def part_diff(
-    va: Any, vb: Any, i: Identity, ov: Overlay, bags: Bags | None, noise: frozenset[str] = frozenset()
+    va: Any, vb: Any, i: Identity, ov: Overlay, bags: Bags | None, noise: frozenset[str] = frozenset(),
+    unpaired: dict[str, tuple[int, int]] | None = None,
 ) -> list[str]:
     """Paths where two values of a part differ: by position, or as bodies are compared when bags is set.
 
     Without a list in either value the two ways agree, so the plain walk is used.
     noise only steers how the elements of bag lists inside the part pair up.
+    unpaired, when given, collects the bag lists (part-relative, star form)
+    whose elements ended unpaired on both sides: list -> (base, target) counts.
     """
     if bags is None or not (has_list(va) or has_list(vb)):
         return diff_paths(va, vb, i, ov)
     from engine.bodies import record_diff  # bodies builds on this module
 
-    return record_diff(va, vb, i, ov, bags, noise)
+    return record_diff(va, vb, i, ov, bags, noise, unpaired=unpaired)
 
 
 def parts_diff(
@@ -184,13 +187,21 @@ def pairing_diff(b: Item, t: Item, i: Identity, ov: Overlay) -> list[str]:
     return out
 
 
-def changed_paths(b: Item, t: Item, i: Identity) -> list[str]:
-    """What differs in the reported parts, under the bindings committed so far."""
+def changed_paths(
+    b: Item, t: Item, i: Identity, unpaired: dict[str, tuple[int, int]] | None = None
+) -> list[str]:
+    """What differs in the reported parts, under the bindings committed so far.
+
+    unpaired, when given, collects the bag lists inside the reported parts
+    whose elements ended unpaired on both sides (see part_diff); with one
+    reported part, as records have, the paths are relative to it.
+    """
     out: list[str] = []
     parts_b, parts_t = dict(b.parts), dict(t.parts)
     single = len(b.compared) == 1
     for name in b.compared:
-        for p in part_diff(parts_b[name], parts_t[name], i, Overlay(i), b.bags, b.noise.get(name, frozenset())):
+        for p in part_diff(parts_b[name], parts_t[name], i, Overlay(i), b.bags, b.noise.get(name, frozenset()),
+                           unpaired=unpaired):
             out.append(p if single else relabel(p, name if not p else f"{name}{p}" if p.startswith("[") else f"{name}.{p}"))
     return out
 

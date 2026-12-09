@@ -198,13 +198,21 @@ def _unmatched_scalars(b: list, t: list, elem: str, i: Identity) -> ChangedPath:
                        | {("absent", kind_of(x)) for x in t if key(x) in only_t})
 
 
-def record_diff(b: Any, t: Any, i: Identity, ov: Overlay, bags: Bags, noise: Iterable[str] = ()) -> list[str]:
+def record_diff(
+    b: Any, t: Any, i: Identity, ov: Overlay, bags: Bags, noise: Iterable[str] = (),
+    *, unpaired: dict[str, tuple[int, int]] | None = None,
+) -> list[str]:
     """A database record pair's changed paths, compared as bodies are, under a tentative overlay.
 
     body_diff commits id bindings as it settles lists; the matcher calls this
     while trying candidate pairs, so it runs on a copy of the identity seeded
     with ov, and hands any binding it made back to ov alone. Nothing reaches
     i until the matcher commits ov.
+
+    For the same reason the copy's unpaired bag lists never reach i: a
+    candidate pair the matcher tries and drops must not raise a notice. The
+    caller reporting a pair it settled passes unpaired to collect them
+    (record-relative list path -> base, target counts).
     """
     probe = _clone(i)
     probe.b2t.update(ov.b2t)
@@ -216,6 +224,8 @@ def record_diff(b: Any, t: Any, i: Identity, ov: Overlay, bags: Bags, noise: Ite
         if x not in i.b2t and x not in ov.b2t:
             ov.b2t[x], ov.t2b[y] = y, x
     i.exhausted = i.exhausted or probe.exhausted
+    if unpaired is not None:
+        unpaired.update(probe.unpaired)
     return out
 
 
