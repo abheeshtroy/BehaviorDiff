@@ -49,7 +49,37 @@ Optional hooks, each with a default an adapter that has no use for it leaves alo
 | `validate_database_name(name)` | accepts only `"behaviordiff"` | Whether the adapter can run a database of another name (the manifest's `database.name`, passed to `provision` as `ctx.database_name`). Raise `ValueError` with the reason; the manifest reports it. MongoDB accepts any valid name; Postgres and MySQL refuse any other. |
 | `identifier_pattern()` | `None` | A shape of plain string that is an identifier in a run on this database (MongoDB: 24 lowercase hex digits, an ObjectId as a response or an outbound body carries it). Add one only for your own generated ids: with `calibration_runs` 1, every value of the shape that isn't in the seed is treated as a generated id, so a real change in such a value could be bound away. |
 | `run_notices(dsn)` | `{}` | What the database holds that the run did not observe, as notice code -> names, called for each version after the comparison run's workflows. Each code needs words in `NOTICE_MESSAGES` (`engine/comparator.py`) and `NOTICE_TEXT` (`web/frontend/src/lib/notices.js`). MongoDB reports views and time-series collections (`unobserved_collection`) and other databases holding data (`unobserved_database_written`); SQLite reports views (`unobserved_view`) and JSON-column values that don't parse (`json_unparsed`). |
+| `onboarding()` | no signals | How `behaviordiff --init` recognizes an app that uses this database (see "Onboarding" below). Without it the adapter is never detected, though a hand-written manifest can still name it. |
+| `location_hints(sources)` | `[]` | Code that picks its own database location instead of reading the engine's env vars, as `LocationHint(file, line, message, database_name)`; `--init` writes each as a TODO. |
 | `database_version(dsn)` | `None` | The version of the database software that read the dsn, recorded as the run's `database_version` and shown in the report after the image. For a database the image name doesn't settle: SQLite is a library, so its version is the reader's. |
+
+#### Onboarding
+
+`--init` (`ai/manifest_gen.py`) decides `database.type` in code, from the
+evidence each registered adapter's `onboarding()` recognizes; the model never
+chooses it. Return an `OnboardingSignals` (`engine/datastores/base.py`):
+
+| Field | Matched against | Example (MongoDB) |
+|---|---|---|
+| `dependency_patterns` | each dependency name in `requirements*.txt`, `pyproject.toml`, `Pipfile`, `package.json`, `go.mod`, `Gemfile`, full match, lowercased, `_` read as `-`, extras dropped; dev and test groups are not read | `pymongo`, `motor`, `mongoose`, `go\.mongodb\.org/mongo-driver(/v\d+)?` |
+| `image_patterns` | each docker-compose service `image`, without its tag, full match | `(.*/)?(mongo\|mongodb)` |
+| `url_patterns` | source, `.env*` and config files (searched) | `\bmongodb(?:\+srv)?://` |
+| `weak_patterns` | source (searched): imports or calls that suggest the database but are common elsewhere | `import pymongo` |
+| `dataset_patterns` | source and seed files; each has a `dataset` group | `db["x"]`, `.get_collection("x")`, `.collection("x")` |
+| `env_names` | the env vars `app_environment` sets; an app that reads none gets a warning | `MONGODB_URI`, `MONGODB_DB`, ... |
+| `seed_suffixes`, `default_seed` | the seed formats `seed()` accepts, and the name used when the repo has none | `(".json",)`, `seed.json` |
+
+A dependency, a compose image or a connection URL is strong evidence; a weak
+pattern alone is weak. Test code (`tests/`, `test/`, `spec/`, `test_*.py`,
+`*_test.py`, `*_test.go`, `conftest.py`, `*.test.*`, `*.spec.*`) and
+in-memory URLs (`:memory:`) are never evidence. Exactly one database with
+strong evidence is chosen; with none, exactly one with weak evidence is chosen
+with a TODO to confirm it; anything else gets no database section and a TODO
+naming every candidate. So keep patterns specific to your database: a pattern
+another database's apps also match turns their onboarding into a tie. The SQL
+adapters share `SQL_DATASET_PATTERNS` from `engine/datastores/_onboarding.py`,
+which also has `literal_hits()` for `location_hints`: matches on lines that
+read no env var (where a literal is only a default).
 
 New members are only ever added as optional hooks with a default, so an
 existing adapter never breaks. A database that runs as one server container
@@ -136,6 +166,10 @@ per version can reuse `engine/datastores/_server.py` (`start_server_container`,
      in `tests/test_orchestrator.py` and `tests/test_datastores.py`).
    - An opt-in end-to-end test like `tests/test_integration_mysql.py`, run with
      `BEHAVIORDIFF_INTEGRATION=1`.
+   - Onboarding: add your demo app to
+     `test_each_demo_app_is_detected_as_its_own_database` in
+     `tests/test_manifest_gen.py`, and a synthetic repo for each signal and
+     location hint.
 
 6. **Benchmark.** A new adapter ships with at least one benchmark
    regression and one control in `bench/spec.yaml`, on a demo app under
