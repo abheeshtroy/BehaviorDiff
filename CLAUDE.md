@@ -1,10 +1,10 @@
 # BehaviorDiff
 
-A change-aware differential testing engine. Runs two versions of an application under identical conditions, executes behavioral workflows against both, and compares a configured observation surface — HTTP responses, database state (Postgres, MySQL or MongoDB), outbound HTTP calls, logs, and latency.
+A change-aware differential testing engine. Runs two versions of an application under identical conditions, executes behavioral workflows against both, and compares a configured observation surface — HTTP responses, database state (Postgres, MySQL, MongoDB or SQLite), outbound HTTP calls, logs, and latency.
 
 ## Architecture
 
-The engine is framework-agnostic. Any app that runs in Docker, speaks HTTP, and uses Postgres, MySQL or MongoDB works. The manifest defines everything the engine needs to know about the app.
+The engine is framework-agnostic. Any app that runs in Docker, speaks HTTP, and uses Postgres, MySQL, MongoDB or SQLite works. The manifest defines everything the engine needs to know about the app.
 
 ```
 CLI / Web API
@@ -37,7 +37,8 @@ Observers (observers/)
   - http.py: captures request/response pairs
   - datastore.py: shared Snapshot/DBDiff models, diff, and the database adapter for the
     matcher (compare_deltas; pure, engine-agnostic)
-  - postgres.py / mysql.py / mongodb.py: snapshot selected datasets before/after each workflow (see CONTRIBUTING.md to add another)
+  - postgres.py / mysql.py / mongodb.py / sqlite.py: snapshot selected datasets before/after each workflow (see CONTRIBUTING.md to add another);
+    sqlite_script.py is what the SQLite reader container runs
   - proxy.py: intercepts and records outbound HTTP calls; the outbound adapter (ProxyObserver.diff)
     ↓
 Identity-aware matching (identity.py, matching.py, bodies.py; docs/design/identity-matching.md)
@@ -94,7 +95,8 @@ for Postgres and MySQL, collection/document for MongoDB), via the label map in w
 - Use pydantic for data models (manifest, findings, observations)
 - Use docker SDK for Python (not subprocess calls to docker CLI)
 - Use httpx for HTTP requests (async where appropriate)
-- Use psycopg for Postgres and PyMySQL for MySQL (not SQLAlchemy — we want raw queries for snapshot diffing)
+- Use psycopg for Postgres and PyMySQL for MySQL (not SQLAlchemy — we want raw queries for snapshot diffing);
+  SQLite is read with the standard library's sqlite3, inside a reader container, never from the host
 - Only engine/datastores/ and engine/observers/ may name a database or its driver
   (tests/test_datastore_boundary.py); everything else goes through the adapter registry
 - Tests go in tests/ mirroring the source structure
@@ -120,10 +122,11 @@ app:
   dockerfile: Dockerfile  # optional, defaults to Dockerfile
 
 database:
-  type: postgres  # or mysql, mongodb; any name in engine/datastores/registry.py
+  type: postgres  # or mysql, mongodb, sqlite; any name in engine/datastores/registry.py
   name: behaviordiff  # optional; only adapters that accept another name (mongodb)
   image: postgres:16-alpine  # optional; defaults to the adapter's default image
-  seed: seed.sql
+                             # (sqlite: the reader's, python:3.12-alpine)
+  seed: seed.sql  # SQL script; JSON (Extended JSON) for mongodb
   observe_datasets:  # optional; omit to observe every keyed user dataset
     - orders
     - payments

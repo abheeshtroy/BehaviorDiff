@@ -35,7 +35,7 @@ Manifest parser (engine/manifest.py)
     ▼
 Orchestrator (engine/orchestrator.py)
     │  Docker lifecycle: build images, start containers,
-    │  separate database (Postgres, MySQL or MongoDB) per version, wait for healthchecks;
+    │  separate database (Postgres, MySQL, MongoDB or SQLite) per version, wait for healthchecks;
     │  reset both versions to their seeded state between calibration runs
     ▼
 Calibration (engine/calibration.py)
@@ -95,7 +95,7 @@ run a comparison, you need a manifest, two reachable Git refs for the app, and
 at least one workflow made of ordered HTTP request steps. Docker must be
 installed, running, and allowed to build images and start containers.
 
-Database observation (Postgres, MySQL or MongoDB) and outbound-service mocking are
+Database observation (Postgres, MySQL, MongoDB or SQLite) and outbound-service mocking are
 optional manifest features. An `ANTHROPIC_API_KEY` is only needed for `--init` and other
 AI-assisted features; deterministic comparisons do not require it.
 
@@ -379,16 +379,16 @@ for the warehouse with `env_var: WAREHOUSE_URL`. The three scenario
 manifests leave `PAYMENT_URL` unset, so they use the in-process stub and rely on
 `payment_calls`.
 
-### Datastores: Postgres, MySQL and MongoDB
+### Datastores: Postgres, MySQL, MongoDB and SQLite
 
 The database surface is engine-neutral. Findings on it have category
 `database`, and each one records the engine it came from in `database_type`
-(`postgres`, `mysql` or `mongodb`), which is what the dashboard and report badge it with.
+(`postgres`, `mysql`, `mongodb` or `sqlite`), which is what the dashboard and report badge it with.
 Set `database.type` in the manifest. Each type is one datastore adapter
 (`engine/datastores/`), which starts one database per version from its default
 image (`postgres:16-alpine`, `mysql:8.4` or `mongo:8.0`) or from `database.image` if the
 manifest sets one, seeds it from `database.seed`, and publishes its port on
-127.0.0.1 only. The image a run used is recorded in its metadata
+127.0.0.1 only. SQLite has no server, so it differs: see [SQLite](#sqlite) below. The image a run used is recorded in its metadata
 (`database_image`) and shown in the report beside the engine's name. The app gets `DATABASE_URL` plus the
 engine's usual variables (`PG*` for Postgres, `MYSQL_*` for MySQL, `MONGODB_URI`
 and friends for MongoDB). A MySQL
@@ -402,6 +402,7 @@ Images each adapter is tested with, by the benchmark:
 | `postgres` | `postgres:16-alpine` (default), `postgres:13-alpine` (case 34) |
 | `mysql` | `mysql:8.4` (default), `mariadb:11.4` (case 33) |
 | `mongodb` | `mongo:8.0` (default), `mongo:7.0` (case 48) |
+| `sqlite` | `python:3.12-alpine` (default; the reader, not the app; cases 54-60) |
 
 Other images of the same database may work, but are untested. Postgres older
 than 13 is refused before any workflow runs, since resetting a database between
@@ -416,8 +417,9 @@ with benchmark case 18 (`bench18-mysql-skip-stock-decrement`), where an order
 stops reserving its stock and only the MySQL row diff shows it, and case 33,
 the same scenario on MariaDB 11.4. It has not been validated against
 real-world MySQL applications, large schemas, or other MySQL or MariaDB
-versions. Of the fifty-three benchmark cases, forty run on Postgres, one
-of them (case 34) on Postgres 13, and eleven on MongoDB (below).
+versions. Of the sixty benchmark cases, forty run on Postgres, one
+of them (case 34) on Postgres 13, eleven on MongoDB and seven on SQLite
+(below).
 
 #### MongoDB
 
@@ -494,6 +496,78 @@ regressions and three controls, case 48 on `mongo:7.0`), plus unit tests. It
 has not been validated against sharded clusters, `mongodb+srv` deployments in
 attach mode, or large collections (every document of every observed
 collection is read on each snapshot).
+
+#### SQLite
+
+`database.type: sqlite` is for an app that opens a database file itself.
+There is no server, so each version gets a **named Docker volume** instead of
+a database container, mounted at `/data` in that version's app container. The
+app is told where the file is in `SQLITE_PATH` and `DATABASE_PATH`
+(`/data/app.db`) and in `DATABASE_URL` (`sqlite:////data/app.db`); it must open
+the file at that path.
+
+**The engine never reads the file from the host.** A bind mount would put
+Docker Desktop's file sharing between SQLite and the file, which breaks
+SQLite's locking, and a WAL-mode database keeps shared memory beside the file
+that cannot cross it. So each version also gets a **reader container**, from
+`database.image` (default `python:3.12-alpine`), mounting the same volume and
+running `sleep infinity`. Seeding, resetting and every snapshot run inside it
+through the Docker SDK (`engine/observers/sqlite_script.py`). The image must
+provide `python3` with the `sqlite3` module; the run checks before any
+workflow and fails with that reason if it doesn't. The SQLite library that
+reads the file is the reader's, so the run records its version in metadata
+(`database_version`, e.g. `3.49.2`) and the report shows it after the image.
+
+**Seed format.** `database.seed` is a SQL script, run once with `sqlite3`'s
+`executescript` on a new `/data/app.db` before the app starts. An error
+anywhere in it fails the run.
+
+**Reset** between calibration runs deletes `app.db` and its `-wal`, `-shm` and
+`-journal` files while the apps are stopped, and the file is seeded again.
+
+**What is observed.** Every table is a dataset keyed by its declared primary
+key. A snapshot reads a copy taken with SQLite's backup API from a read-only
+connection, so it is consistent even while the app writes, and it sees what a
+WAL-mode app committed but has not yet checkpointed. Values are compared by
+the **storage class** SQLite holds them in, not by the column's declared type:
+a column declared without a type stores `2` and `"2"` as different values, so
+a version that starts writing the text `"2"` where it wrote the integer `2` is
+a finding. Blobs keep their own kind and show as base64 in saved evidence.
+
+A column whose declared type is `JSON` (any case) has its text values parsed
+and compared field by field, as Postgres `JSONB` is, so a noisy field inside
+the JSON (a timestamp) is set aside on its own, calibration measures it per
+path, and re-serializing the same value (key order, spacing) is no change.
+Text there that does not parse is compared as a whole string, and the run gets
+a `json_unparsed` notice naming the table, column and key. Text in any other
+column is never parsed.
+
+What is not observed, and says so:
+
+- **Tables without a primary key.** SQLite's `rowid` is never used as a key:
+  `VACUUM` renumbers it, so it doesn't identify a row across snapshots. Omit
+  `observe_datasets` and such a table is skipped, named in an
+  `unkeyed_dataset` notice; name it in `observe_datasets` and the run fails,
+  asking for a primary key.
+- **Views**, named in an `unobserved_view` notice. A change behind a view
+  shows only through the tables it reads.
+- SQLite's own tables (`sqlite_*`).
+
+`database.name` must stay the default: the file is always `/data/app.db`.
+
+**Attach mode.** With `--base-url`/`--target-url`, pass each version's file on
+this host as `--base-db-dsn sqlite:////absolute/path/base.db` (four slashes:
+an absolute path). It is read in the engine's own process with the same
+script. The `sqlite+docker://` form in a run's saved DSNs is for orchestrated
+runs only and is refused here.
+
+How far it goes: `demo/tasks-api-sqlite` and benchmark cases 54-60 (four
+regressions: a priority stored as text, a tag renamed inside a JSON column, a
+project archived as a side effect, a task inserted twice; three controls:
+tags stored sorted, WAL journal mode, compact key-sorted JSON), plus unit
+tests. It has not been validated against apps that keep several database
+files, attach other databases (`ATTACH DATABASE`), or large tables (every row
+of every observed table is read on each snapshot).
 
 Adding a datastore is a new adapter and one registry line; see "Adding a
 datastore" in [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -573,7 +647,7 @@ manifest is one of the demo ones, and otherwise just doesn't draw those views.
 
 ## Key design decisions
 
-**Manifest-driven.** The engine knows nothing about any specific app. Everything comes from the manifest — start command, healthcheck, database seed, datasets to observe, outbound services, workflows. Anything in Docker that speaks HTTP and uses Postgres, MySQL or MongoDB works.
+**Manifest-driven.** The engine knows nothing about any specific app. Everything comes from the manifest — start command, healthcheck, database seed, datasets to observe, outbound services, workflows. Anything in Docker that speaks HTTP and uses Postgres, MySQL, MongoDB or SQLite works.
 
 **Separate database per version.** Each version gets its own database instance, seeded identically. The engine compares mutation deltas (what each version changed) rather than raw state, so writes from one version never pollute the other's observations.
 
@@ -617,7 +691,7 @@ behaviordiff manifest.yaml --diff change.diff --generate-workflows  # AI workflo
 |---|---|
 | `--init [path]` | Scan a repo and generate `behaviordiff.yaml` |
 | `--base-url` / `--target-url` | URLs of already-running versions (skips orchestration) |
-| `--base-db-dsn` / `--target-db-dsn` | Database connection strings for each version (`postgresql://` or `mysql://`, per `database.type`). The old `--base-pg-dsn` / `--target-pg-dsn` spellings still work but are deprecated |
+| `--base-db-dsn` / `--target-db-dsn` | Database connection strings for each version (`postgresql://`, `mysql://`, `mongodb://`, or `sqlite:////absolute/path/app.db` for a SQLite file, per `database.type`). The old `--base-pg-dsn` / `--target-pg-dsn` spellings still work but are deprecated |
 | `--diff` | Path to git diff file for AI intent extraction |
 | `--pr-description` | PR description text for AI context |
 | `--generate-workflows` | Propose test workflows from the diff |
@@ -641,6 +715,9 @@ engine/
     datastore.py       # Shared Snapshot/DBDiff models, record-level diff, delta-of-deltas
     postgres.py        # Postgres snapshot: primary keys + rows
     mysql.py           # MySQL snapshot: primary keys + rows
+    mongodb.py         # MongoDB snapshot: documents by _id, type for type
+    sqlite.py          # SQLite snapshot: rows by storage class, JSON columns parsed
+    sqlite_script.py   # What the SQLite reader container runs: seed, reset, read
     proxy.py           # Outbound call recording
 
 ai/
@@ -662,6 +739,8 @@ web/
 demo/
   shop-api/            # FastAPI + Postgres demo app with 3 seeded bug scenarios
   stock-api-mysql/     # Minimal FastAPI + MySQL app for the MySQL benchmark case
+  orders-api-mongo/    # FastAPI + MongoDB app for the MongoDB benchmark cases
+  tasks-api-sqlite/    # FastAPI + SQLite app for the SQLite benchmark cases
   manifests/           # Hand-written manifests for each scenario
   docker-compose.yaml  # Two app versions + two Postgres + payment mock
 
@@ -673,7 +752,7 @@ tests/                 # 340+ Python tests, all passing
 - Python 3.12+, type hints everywhere
 - Pydantic for all data models (`extra="forbid"` to catch typos)
 - Docker SDK for Python (not subprocess)
-- httpx for HTTP, psycopg for Postgres, PyMySQL for MySQL
+- httpx for HTTP, psycopg for Postgres, PyMySQL for MySQL, PyMongo for MongoDB, the standard library's sqlite3 for SQLite
 - structlog for structured logging
 - Anthropic API (Claude Sonnet 4.6) for AI features
 - FastAPI + SQLite for the web API and run storage
@@ -687,7 +766,7 @@ packaging, and CI validation are complete.
 
 Current status and planned improvements:
 
-- [x] Pluggable datastores, one adapter each: Postgres, MySQL and MongoDB (MySQL proven on one demo scenario, also on MariaDB; MongoDB on eleven benchmark cases, also on MongoDB 7; see [Datastores](#datastores-postgres-mysql-and-mongodb))
+- [x] Pluggable datastores, one adapter each: Postgres, MySQL, MongoDB and SQLite (MySQL proven on one demo scenario, also on MariaDB; MongoDB on eleven benchmark cases, also on MongoDB 7; SQLite on seven; see [Datastores](#datastores-postgres-mysql-mongodb-and-sqlite))
 
 - [x] Product demo video (49 seconds)
 - [x] GitHub Action for automated PR comparison
