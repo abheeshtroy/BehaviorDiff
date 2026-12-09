@@ -1,7 +1,7 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Thirty-seven seeded regressions, twelve controls, and one calibration case —
-# twenty-seven regressions on the Postgres-backed shop-api (case 34 on
+# Thirty-nine seeded regressions, thirteen controls, and one calibration case —
+# twenty-nine regressions on the Postgres-backed shop-api (case 34 on
 # Postgres 13), two on the MySQL-backed stock-api (case 33 on MariaDB), and
 # eight regressions and three controls on the MongoDB-backed orders-api
 # (cases 38-48, case 48 on MongoDB 7.0). Case numbers are positions in this file: new cases are appended,
@@ -413,7 +413,7 @@ cases:
 
   # One note becomes two copies: base's note pairs with either copy.
   - manifest: demo/manifests/bench49-note-inserted-twice.yaml
-    label: "Postgres: a cart note is inserted twice"
+    label: "Postgres: a cart note is inserted twice, both copies sharing one timestamp"
     expected:
       - surface: database
         database_type: postgres
@@ -421,4 +421,26 @@ cases:
 
   - manifest: demo/manifests/bench50-note-insert-helper.yaml
     label: "Control: the notes INSERT is extracted into a helper"
+    expected: []
+
+  # Every run adds three checklist items, each with its own id and its own
+  # added_at clock. The target stores "ship" as "shp".
+  - manifest: demo/manifests/bench51-checklist-item-misspelt.yaml
+    label: "Postgres: one checklist item is stored misspelt, beside a per-row clock"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_modified  # checklist: item "ship" -> "shp"
+
+  # The target inserts the first item twice, each copy with its own id and
+  # its own added_at.
+  - manifest: demo/manifests/bench52-checklist-first-item-twice.yaml
+    label: "Postgres: the first checklist item is inserted twice, each copy with its own timestamp"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_inserted  # checklist: the extra "pack" only target wrote
+
+  - manifest: demo/manifests/bench53-checklist-executemany.yaml
+    label: "Control: the checklist inserts become one executemany"
     expected: []

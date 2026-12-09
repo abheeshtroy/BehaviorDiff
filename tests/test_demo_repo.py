@@ -327,6 +327,45 @@ class TestNotesBranches:
         assert source.split("return ")[-1] == _git(repo_dir, "show", f"{builder.BASE_BRANCH}:{self.MODULE}").split("return ")[-1]
 
 
+class TestChecklistBranches:
+    """The noise-aware pairing cases (51-53) live in app/checklist.py, which no other branch touches."""
+
+    MODULE = "app/checklist.py"
+    BRANCHES = {"bug/checklist-item-misspelt", "bug/checklist-first-item-twice", "noop/checklist-executemany"}
+
+    def test_each_branch_changes_exactly_checklist(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for branch in self.BRANCHES:
+            changed = _git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{branch}").splitlines()
+            assert changed == [self.MODULE], branch
+
+    def test_no_other_branch_touches_checklist(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for scenario in builder.SCENARIOS:
+            if scenario.branch not in self.BRANCHES:
+                changed = _git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{scenario.branch}").splitlines()
+                assert self.MODULE not in changed, scenario.branch
+
+    def test_main_registers_the_router(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        assert "app.include_router(checklist.router)" in (repo_dir / "app" / "main.py").read_text()
+
+    def test_the_manifests_observe_carts_and_checklist(self) -> None:
+        manifests = [load_manifest(p) for n in ("51", "52", "53") for p in MANIFEST_DIR.glob(f"bench{n}-*.yaml")]
+        assert {m.compare.target_ref for m in manifests} == self.BRANCHES
+        for manifest in manifests:
+            assert manifest.database is not None
+            assert manifest.database.observe_datasets == ["carts", "checklist"]
+
+    def test_every_branch_reads_the_clock_once_per_row(self, built: tuple[Path, Path]) -> None:
+        """added_at must differ from row to row, copies included: the clock is read where each row is made."""
+        repo_dir, _ = built
+        for branch in self.BRANCHES | {builder.BASE_BRANCH}:
+            source = _git(repo_dir, "show", f"{branch}:{self.MODULE}")
+            assert source.count("datetime.now(") == 1 and source.count("uuid.uuid4()") == 1, branch
+            assert 'return {"added": len(req.items)}' in source, branch
+
+
 class TestSettingsBranches:
     """The type-strict delta cases (35-37) live in app/settings.py, which no other branch touches."""
 

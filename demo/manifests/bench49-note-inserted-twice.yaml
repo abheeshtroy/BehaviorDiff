@@ -1,7 +1,9 @@
-# Benchmark regression 49: a cart note is inserted twice.
+# Benchmark regression 49: a cart note is inserted twice, both copies sharing
+# one timestamp.
 #
-# The target writes each note twice, under two generated ids, with the same
-# noted_at. noted_at is a clock no ignore rule names, so base's note differs
+# The target writes each note twice, under two generated ids, with one
+# noted_at read once for both copies (case 52 is the shape where each copy
+# reads its own clock). noted_at is a clock no ignore rule names, so base's note differs
 # from both of target's copies, and only calibration knows that difference is
 # noise. The response ({"added": 1}) is unchanged.
 #
