@@ -103,7 +103,10 @@ per version can reuse `engine/datastores/_server.py` (`start_server_container`,
    - Fetch every record as a dict, with dataset names quoted by the engine's
      own identifier rules. Never splice a raw name into a query.
    - Raise a subclass of `DatastoreObserverError` with context on any driver
-     error, or when a dataset has no key.
+     error. When a dataset the manifest names can't be observed as it is (no
+     key, a view, missing), raise `UnobservableDatasetError` naming it and
+     what to change: the run then ends with the CLI's `Error: ...` line and
+     exit code 2, not a traceback.
    - `list_datasets()` returns every user dataset (no views) in the same scope
      `snapshot()` resolves names in, sorted, keeping the engine's system
      catalogs out. This is what a manifest that omits `observe_datasets`

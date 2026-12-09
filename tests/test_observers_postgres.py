@@ -13,6 +13,7 @@ import pytest
 
 from engine.manifest import NormalizeConfig
 from engine.observers import postgres as pg_module
+from engine.observers.datastore import UnobservableDatasetError
 from engine.observers.postgres import (
     PostgresDiff,
     PostgresObserver,
@@ -382,19 +383,31 @@ def test_snapshot_reads_records_and_key_fields(monkeypatch: pytest.MonkeyPatch) 
     assert snapshot.key_fields == {"orders": ["id"]}
 
 
-def test_snapshot_raises_when_table_has_no_primary_key(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("table_type", "message"),
+    [
+        (("BASE TABLE",), r"table 'orders' has no primary key.*Add a primary key to 'orders'"),
+        (("VIEW",), r"'orders' is a view, not a table.*Remove it from observe_datasets"),
+        (None, r"table 'orders' does not exist in the database"),
+    ],
+)
+def test_snapshot_refuses_a_named_table_without_a_primary_key(
+    monkeypatch: pytest.MonkeyPatch, table_type: tuple[str] | None, message: str
+) -> None:
     pk_cursor = _mock_cursor([])
+    type_cursor = _mock_cursor([])
+    type_cursor.fetchone.return_value = table_type
 
     conn = MagicMock()
     conn.__enter__.return_value = conn
     conn.__exit__.return_value = False
-    conn.cursor.side_effect = [pk_cursor]
+    conn.cursor.side_effect = [pk_cursor, type_cursor]
 
     monkeypatch.setattr(pg_module.psycopg, "connect", MagicMock(return_value=conn))
 
     observer = PostgresObserver(dsn="postgresql://fake")
 
-    with pytest.raises(PostgresObserverError, match="no primary key"):
+    with pytest.raises(UnobservableDatasetError, match=message):
         observer.snapshot(["orders"])
 
 

@@ -23,6 +23,8 @@ from engine.observers.datastore import (
     DatasetDiff,
     RecordChange,
     Snapshot,
+    UnobservableDatasetError,
+    unobservable_table,
 )
 
 log = structlog.get_logger(__name__)
@@ -63,9 +65,7 @@ class PostgresObserver(DatastoreObserver):
                 for table in datasets:
                     fields = self._key_fields(conn, table)
                     if not fields:
-                        raise PostgresObserverError(
-                            f"table {table!r} has no primary key; row-by-row diffing requires one"
-                        )
+                        raise self._unobservable(conn, table)
                     key_fields[table] = fields
                     records[table] = self._fetch_records(conn, table)
         except psycopg.Error as exc:
@@ -120,6 +120,19 @@ class PostgresObserver(DatastoreObserver):
         with conn.cursor() as cur:
             cur.execute(query, (table,))
             return [row[0] for row in cur.fetchall()]
+
+    def _unobservable(self, conn: psycopg.Connection, table: str) -> UnobservableDatasetError:
+        """Why a named table without a primary key can't be observed: it is missing, a view, or unkeyed."""
+        query = """
+            SELECT table_type
+            FROM information_schema.tables
+            WHERE table_schema = current_schema()
+              AND table_name = %s
+        """
+        with conn.cursor() as cur:
+            cur.execute(query, (table,))
+            row = cur.fetchone()
+        return unobservable_table(table, None if row is None else row[0])
 
     def _fetch_records(self, conn: psycopg.Connection, table: str) -> list[dict[str, Any]]:
         query = sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))

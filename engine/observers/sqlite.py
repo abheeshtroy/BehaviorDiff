@@ -52,7 +52,7 @@ from docker.errors import DockerException, NotFound
 
 from engine.identity import ValueKind, register_value_kind
 from engine.observers import sqlite_script
-from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot
+from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot, UnobservableDatasetError
 
 log = structlog.get_logger(__name__)
 
@@ -194,16 +194,20 @@ class SqliteObserver(DatastoreObserver):
     def snapshot(self, datasets: list[str]) -> Snapshot:
         """Read every row of the given tables, keyed by table name.
 
-        Raises SqliteObserverError for a table that doesn't exist, is a view,
-        or has no declared primary key.
+        Raises UnobservableDatasetError for a table that doesn't exist, is a
+        view, or has no declared primary key.
         """
         data = self._read(datasets)
         key_fields: dict[str, list[str]] = {}
         records: dict[str, list[dict[str, Any]]] = {}
         for table in datasets:
+            if table not in data["tables"]:
+                found = "a view, not a table: it has no rows of its own to diff" if table in data["views"] \
+                    else "no such table in the database; check the name"
+                raise UnobservableDatasetError(f"{table!r}: {found}. Remove or fix it in observe_datasets")
             keys = _key_fields(data["tables"][table])
             if not keys:
-                raise SqliteObserverError(
+                raise UnobservableDatasetError(
                     f"table {table!r} has no declared primary key, so its rows can't be told apart across "
                     "snapshots: SQLite's rowid is never used as a key, since it can be reassigned (VACUUM "
                     f"renumbers rows). Declare a PRIMARY KEY on {table!r}, or remove it from observe_datasets"

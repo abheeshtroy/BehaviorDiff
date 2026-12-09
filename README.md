@@ -331,7 +331,7 @@ user table in the connected database/schema is observed — base tables only, no
 views, nothing from the system catalogs, each version discovering its own. A
 discovered table without a primary key is skipped with a warning, since records
 are matched by key; a table you list explicitly without one still fails the
-run. Observing everything reads every row of every table on each snapshot, so
+run, with an error naming the table and asking for a primary key (exit code 2). Observing everything reads every row of every table on each snapshot, so
 on a large schema, list the tables that matter.
 Before each after-snapshot the observed datasets are read until two consecutive
 reads match, so writes an app makes after it has answered (a background task, a

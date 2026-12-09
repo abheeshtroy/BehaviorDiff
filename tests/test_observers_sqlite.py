@@ -20,7 +20,7 @@ from engine import comparator
 from engine.identity import kind_of, tagged_value
 from engine.observers import sqlite as sqlite_observer
 from engine.observers import sqlite_script
-from engine.observers.datastore import DatastoreObserver
+from engine.observers.datastore import DatastoreObserver, UnobservableDatasetError
 from engine.observers.sqlite import (
     BlobBytes,
     SqliteLocation,
@@ -135,14 +135,14 @@ class TestTables:
 
     def test_a_named_table_without_a_primary_key_is_an_error_naming_it(self, tmp_path: Path) -> None:
         dsn = _database(tmp_path, "CREATE TABLE audit_log (v); INSERT INTO audit_log VALUES (1);")
-        with pytest.raises(SqliteObserverError, match=r"table 'audit_log' has no declared primary key.*rowid"):
+        with pytest.raises(UnobservableDatasetError, match=r"table 'audit_log' has no declared primary key.*rowid"):
             SqliteObserver(dsn).snapshot(["audit_log"])
 
     def test_a_named_view_or_missing_table_is_an_error(self, tmp_path: Path) -> None:
         dsn = _database(tmp_path, "CREATE TABLE t (id INTEGER PRIMARY KEY); CREATE VIEW v AS SELECT * FROM t;")
-        with pytest.raises(SqliteObserverError, match="'v': a view"):
+        with pytest.raises(UnobservableDatasetError, match="'v': a view"):
             SqliteObserver(dsn).snapshot(["v"])
-        with pytest.raises(SqliteObserverError, match="'nope': no such table"):
+        with pytest.raises(UnobservableDatasetError, match="'nope': no such table"):
             SqliteObserver(dsn).snapshot(["nope"])
 
     def test_views_get_the_unobserved_notice(self, tmp_path: Path) -> None:

@@ -49,6 +49,36 @@ class DatastoreObserverError(Exception):
     """Raised when a dataset can't be snapshotted or diffed."""
 
 
+class UnobservableDatasetError(DatastoreObserverError):
+    """A dataset the manifest names can't be observed as it is: no key fields, not a dataset of records, or absent.
+
+    A problem with the manifest or the app's schema, not a bug in the engine:
+    the run fails with this message (the CLI's "Error: ..." line, exit code
+    2), which names the dataset and what to change.
+    """
+
+
+def unobservable_table(table: str, table_type: str | None) -> UnobservableDatasetError:
+    """The error for a SQL table named in observe_datasets that has no primary key.
+
+    table_type is what the catalog says the name is ("BASE TABLE", "VIEW",
+    ...), or None when there is no such table.
+    """
+    if table_type is None:
+        return UnobservableDatasetError(
+            f"table {table!r} does not exist in the database. Check the name in observe_datasets"
+        )
+    if table_type.upper() != "BASE TABLE":
+        return UnobservableDatasetError(
+            f"{table!r} is a {table_type.lower()}, not a table: it has no rows of its own to diff. "
+            "Remove it from observe_datasets"
+        )
+    return UnobservableDatasetError(
+        f"table {table!r} has no primary key, so its rows can't be told apart across snapshots. "
+        f"Add a primary key to {table!r}, or remove it from observe_datasets"
+    )
+
+
 class Snapshot(BaseModel):
     """Record state of observed datasets, plus the key fields used to match records across snapshots."""
 
@@ -117,7 +147,8 @@ class DatastoreObserver(ABC):
         """Read all records from the given datasets, keyed by dataset name.
 
         Must raise DatastoreObserverError (or a subclass) if a dataset can't be
-        read or has no key fields, since record-by-record diffing depends on them.
+        read, and UnobservableDatasetError if it has no key fields, since
+        record-by-record diffing depends on them.
         """
 
     @abstractmethod
