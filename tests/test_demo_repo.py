@@ -289,6 +289,44 @@ class TestCartMetaBranches:
         assert source.split("return ")[-1] == base.split("return ")[-1]
 
 
+class TestNotesBranches:
+    """The duplicated-insert cases (49-50) live in app/notes.py, which no other branch touches."""
+
+    MODULE = "app/notes.py"
+    BRANCHES = {"bug/note-inserted-twice", "noop/note-insert-helper"}
+
+    def test_each_branch_changes_exactly_notes(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for branch in self.BRANCHES:
+            changed = _git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{branch}").splitlines()
+            assert changed == [self.MODULE], branch
+
+    def test_no_other_branch_touches_notes(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        for scenario in builder.SCENARIOS:
+            if scenario.branch not in self.BRANCHES:
+                changed = _git(repo_dir, "diff", "--name-only", f"{builder.BASE_BRANCH}..{scenario.branch}").splitlines()
+                assert self.MODULE not in changed, scenario.branch
+
+    def test_main_registers_the_router(self, built: tuple[Path, Path]) -> None:
+        repo_dir, _ = built
+        assert "app.include_router(notes.router)" in (repo_dir / "app" / "main.py").read_text()
+
+    def test_the_manifests_observe_carts_and_notes(self) -> None:
+        manifests = [load_manifest(p) for n in ("49", "50") for p in MANIFEST_DIR.glob(f"bench{n}-*.yaml")]
+        assert {m.compare.target_ref for m in manifests} == self.BRANCHES
+        for manifest in manifests:
+            assert manifest.database is not None
+            assert manifest.database.observe_datasets == ["carts", "notes"]
+
+    def test_the_duplicating_branch_writes_two_copies_with_one_clock(self, built: tuple[Path, Path]) -> None:
+        """The copies must be identical apart from their ids, and still differ from base by noted_at alone."""
+        repo_dir, _ = built
+        source = _git(repo_dir, "show", f"bug/note-inserted-twice:{self.MODULE}")
+        assert source.count("datetime.now(") == 1 and source.count("uuid.uuid4()") == 1
+        assert source.split("return ")[-1] == _git(repo_dir, "show", f"{builder.BASE_BRANCH}:{self.MODULE}").split("return ")[-1]
+
+
 class TestSettingsBranches:
     """The type-strict delta cases (35-37) live in app/settings.py, which no other branch touches."""
 

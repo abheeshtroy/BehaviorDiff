@@ -23,13 +23,14 @@ repository (demo/build_demo_repo.py) changes exactly one module of it:
                         bug/meta-renames-a-tag, noop/meta-sorted-tags
     app/settings.py     bug/settings-numbers-as-float, bug/settings-flags-as-ints,
                         noop/settings-update-helper
+    app/notes.py        bug/note-inserted-twice, noop/note-insert-helper
 """
 
 from __future__ import annotations
 
 from fastapi import FastAPI
 
-from app import cart_lines, cart_meta, carts, catalog, checkout, fulfillment, orders, receipts, settings
+from app import cart_lines, cart_meta, carts, catalog, checkout, fulfillment, notes, orders, receipts, settings
 
 app = FastAPI(title="shop-api")
 
@@ -48,3 +49,4 @@ app.include_router(fulfillment.router)
 app.include_router(orders.router)
 app.include_router(receipts.router)
 app.include_router(settings.router)
+app.include_router(notes.router)

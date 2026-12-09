@@ -416,7 +416,7 @@ with benchmark case 18 (`bench18-mysql-skip-stock-decrement`), where an order
 stops reserving its stock and only the MySQL row diff shows it, and case 33,
 the same scenario on MariaDB 11.4. It has not been validated against
 real-world MySQL applications, large schemas, or other MySQL or MariaDB
-versions. Of the forty-eight benchmark cases, thirty-five run on Postgres, one
+versions. Of the fifty benchmark cases, thirty-seven run on Postgres, one
 of them (case 34) on Postgres 13, and eleven on MongoDB (below).
 
 #### MongoDB

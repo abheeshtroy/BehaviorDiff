@@ -408,6 +408,18 @@ SCENARIOS = (
         subject="settings: extract the UPDATE into a helper",
         body="Pull the write out of the route so other callers can reuse it. No behaviour change.",
     ),
+    Scenario(
+        branch="bug/note-inserted-twice",
+        overlay="bug-note-inserted-twice",
+        subject="notes: show each note on the cart's timeline too",
+        body="Support reads the timeline, not the notes list; write the note to both.",
+    ),
+    Scenario(
+        branch="noop/note-insert-helper",
+        overlay="noop-note-insert-helper",
+        subject="notes: extract the INSERT into a helper",
+        body="So the import job can add notes the same way. No behaviour change.",
+    ),
 )
 
 # The MySQL app's scenarios. Overlays still live in demo/variants/, prefixed

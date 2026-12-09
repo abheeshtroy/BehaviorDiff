@@ -72,3 +72,11 @@ INSERT INTO settings (key, value) VALUES
   ('free_shipping_min_cents', '5000'),
   ('gift_wrap',               'true')
 ON CONFLICT DO NOTHING;
+
+-- Free-text notes left on a cart, one row per note.
+CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    cart_id TEXT REFERENCES carts(id),
+    body TEXT NOT NULL,
+    noted_at TEXT NOT NULL
+);
