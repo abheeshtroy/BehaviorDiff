@@ -41,11 +41,6 @@ _ALLOWLIST = {
     # whose MySQL, MongoDB and SQLite demo apps have their own entry points
     # (build_mysql, build_mongo, build_sqlite).
     "bench/eval.py",
-    # The manifest generator writes a database section only for an app that
-    # appears to use Postgres. That is a limit on what it generates, not
-    # wording: widening it to every adapter would also need the prompt to
-    # choose database.type, which is a change of its own.
-    "ai/manifest_gen.py",
 }
 
 

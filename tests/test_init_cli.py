@@ -89,6 +89,10 @@ def _run(monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
     return cli.main()
 
 
+def _without_comments(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+
+
 def _patch_client(stub: _StubClient):
     return patch("anthropic.Anthropic", return_value=stub)
 
@@ -100,7 +104,9 @@ def test_init_writes_behaviordiff_yaml(repo: Path, monkeypatch, with_api_key, ca
 
     assert code == 0
     written = repo / "behaviordiff.yaml"
-    assert written.read_text().strip() == GENERATED.strip()
+    # Only the scan's TODO about the database is added (this repo shows none).
+    assert _without_comments(written.read_text()) == _without_comments(GENERATED)
+    assert "# TODO: no database was detected" in written.read_text()
     assert str(written) in capsys.readouterr().out
 
 
@@ -130,7 +136,7 @@ def test_init_writes_generated_yaml_when_the_manifest_exists(
     assert code == 0
     # The existing manifest is left exactly as it was.
     assert existing.read_text() == "# hand-written, do not clobber\n"
-    assert (repo / "behaviordiff.generated.yaml").read_text().strip() == GENERATED.strip()
+    assert _without_comments((repo / "behaviordiff.generated.yaml").read_text()) == _without_comments(GENERATED)
     assert "already exists" in capsys.readouterr().out
 
 
