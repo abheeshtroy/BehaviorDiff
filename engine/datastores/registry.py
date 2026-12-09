@@ -17,6 +17,7 @@ _BUILTIN: dict[str, str] = {
     "postgres": "engine.datastores.postgres:PostgresAdapter",
     "mysql": "engine.datastores.mysql:MySQLAdapter",
     "mongodb": "engine.datastores.mongodb:MongoAdapter",
+    "sqlite": "engine.datastores.sqlite:SqliteAdapter",
 }
 
 _loaded: dict[str, DatastoreAdapter] = {}

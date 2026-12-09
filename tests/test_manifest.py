@@ -222,7 +222,7 @@ class TestWrongTypes:
 class TestSemanticValidation:
     def test_unknown_database_type_raises(self) -> None:
         data = _valid_manifest_dict()
-        data["database"]["type"] = "sqlite"
+        data["database"]["type"] = "cassandra"
 
         with pytest.raises(ManifestError, match="type"):
             parse_manifest(data)

@@ -170,6 +170,8 @@ def _context_bar(result: dict[str, Any], app_name: str | None) -> str:
         database = _database_label(str(metadata["database_type"]))
         if metadata.get("database_image"):
             database = f"{database} · {metadata['database_image']}"
+        if metadata.get("database_version"):
+            database = f"{database} · {metadata['database_version']}"
         items.append(f'<span><small>Database</small>{_text(database)}</span>')
     generated = metadata.get("generated_at", metadata.get("generated_time", result.get("generated_at", result.get("generated_time"))))
     if generated is not None:

@@ -164,6 +164,23 @@ class TestMetadataAndReport:
         }
         assert "<small>Database</small>MySQL · mariadb:11.4" in render_report(payload)
 
+    def test_a_version_is_recorded_only_with_a_database_surface(self) -> None:
+        result = _compare(database_diff=DBDiff(datasets={}), database_type="sqlite", database_version="3.49.2")
+        assert result.metadata.database_version == "3.49.2"
+        assert _compare(database_diff=None, database_version="3.49.2").metadata.database_version is None
+
+    def test_the_report_shows_the_version_after_the_image(self) -> None:
+        payload = {
+            "findings": [],
+            "metadata": {
+                "total_workflows": 1,
+                "database_type": "sqlite",
+                "database_image": "python:3.12-alpine",
+                "database_version": "3.49.2",
+            },
+        }
+        assert "<small>Database</small>SQLite · python:3.12-alpine · 3.49.2" in render_report(payload)
+
     def test_the_report_shows_the_label_alone_for_a_run_without_an_image(self) -> None:
         payload = {"findings": [], "metadata": {"total_workflows": 1, "database_type": "postgres"}}
         assert "<small>Database</small>Postgres</span>" in render_report(payload)

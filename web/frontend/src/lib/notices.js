@@ -43,6 +43,24 @@ export const NOTICE_TEXT = {
       "versions: a group was left with unpaired items on both sides. An item reported as added " +
       "and another reported as removed there may be the same item, changed.",
   },
+  unkeyed_dataset: {
+    title: "Some tables have no primary key",
+    text:
+      "These tables were not observed: a row is compared by its key, and nothing else identifies " +
+      "it across snapshots (an implicit row id can be reassigned). Declare a primary key to observe them.",
+  },
+  unobserved_view: {
+    title: "Some views are not observed",
+    text:
+      "The database holds views, which are not observed: a change behind them shows only through " +
+      "the tables they read from, if those are observed.",
+  },
+  json_unparsed: {
+    title: "Some JSON values were compared as text",
+    text:
+      "Some values in columns declared JSON are not valid JSON, so they were compared as text: " +
+      "a change anywhere inside one is reported as a change of the whole value.",
+  },
 };
 
 /**

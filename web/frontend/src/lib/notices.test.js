@@ -19,7 +19,14 @@ describe("runNotices", () => {
   });
 
   it("has words for every notice the engine raises about the database surface", () => {
-    const codes = ["dataset_never_seen", "unobserved_collection", "unobserved_database_written"];
+    const codes = [
+      "dataset_never_seen",
+      "unobserved_collection",
+      "unobserved_database_written",
+      "unkeyed_dataset",
+      "unobserved_view",
+      "json_unparsed",
+    ];
     for (const notice of runNotices({ notices: codes })) {
       expect(notice.title).not.toBe("Notice");
     }
