@@ -91,6 +91,11 @@ MAX_FILE_BYTES = 512_000
 # this many files, each truncated to this many lines.
 MAX_ROUTE_SOURCE_FILES = 5
 MAX_ROUTE_SOURCE_LINES = 500
+# The chosen seed file goes into the prompt so workflows can use values that
+# exist in it (real SKUs, ids): its first SEED_EXCERPT_LINES lines or
+# SEED_EXCERPT_BYTES bytes, whichever is smaller.
+SEED_EXCERPT_LINES = 200
+SEED_EXCERPT_BYTES = 16 * 1024
 
 # Paths an app is likely to expose purely to say "I'm up". Matched as suffixes so
 # a prefixed route like /api/health is recognized too.
@@ -229,6 +234,11 @@ class RepoContext(BaseModel):
     app_port: int | None = None
     start_command: str | None = None
     healthcheck_candidates: list[str] = Field(default_factory=list)
+    # The start of the chosen seed file (database.seed), capped at
+    # SEED_EXCERPT_LINES lines or SEED_EXCERPT_BYTES bytes; None when there is
+    # no seed file to read. seed_truncated says whether the cap cut it short.
+    seed_excerpt: str | None = None
+    seed_truncated: bool = False
     # filepath -> file contents, for files that declared at least one route.
     # Sent to Claude so it can read the actual request schemas and DB queries
     # rather than guess them from the route path alone.
@@ -302,6 +312,34 @@ def _truncate_source(text: str) -> str:
     dropped = len(lines) - MAX_ROUTE_SOURCE_LINES
     kept.append(f"# ... truncated {dropped} more line(s) ...")
     return "\n".join(kept)
+
+
+def _seed_excerpt(path: Path) -> tuple[str, bool] | None:
+    """The first SEED_EXCERPT_LINES lines or SEED_EXCERPT_BYTES bytes of a seed file, whichever is smaller.
+
+    Returns (excerpt, truncated), or None when the file can't be read as text.
+    A cut by size drops the partial line it ends in. Read straight from disk,
+    so a seed too large for the scan (MAX_FILE_BYTES) still gives its start.
+    """
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(SEED_EXCERPT_BYTES + 1)
+    except OSError as exc:
+        log.debug("seed_excerpt_skipped", path=str(path), reason=str(exc))
+        return None
+    if b"\x00" in head:
+        log.debug("seed_excerpt_skipped", path=str(path), reason="binary")
+        return None
+    cut_by_size = len(head) > SEED_EXCERPT_BYTES
+    if cut_by_size:
+        head = head[:SEED_EXCERPT_BYTES]
+        head = head[: head.rfind(b"\n") + 1]  # drop the partial last line
+    text = head.decode("utf-8", errors="replace")
+    lines = text.splitlines(keepends=True)
+    cut_by_lines = len(lines) > SEED_EXCERPT_LINES
+    if cut_by_lines:
+        text = "".join(lines[:SEED_EXCERPT_LINES])
+    return text, cut_by_size or cut_by_lines
 
 
 def _is_test_code(relative: str) -> bool:
@@ -768,6 +806,9 @@ def scan_repo(repo_path: str) -> RepoContext:
 
     routes = _dedupe(routes)
     start_command = _extract_start_command(dockerfile) if dockerfile else None
+    seed = None
+    if decision.seed is not None and (repo / decision.seed).is_file():
+        seed = _seed_excerpt(repo / decision.seed)
 
     context = RepoContext(
         dockerfile=dockerfile,
@@ -779,6 +820,8 @@ def scan_repo(repo_path: str) -> RepoContext:
         start_command=start_command,
         healthcheck_candidates=_healthcheck_candidates(routes),
         route_source_files=route_source_files,
+        seed_excerpt=seed[0] if seed else None,
+        seed_truncated=seed[1] if seed else False,
     )
     log.info(
         "repo_scanned",
@@ -792,6 +835,8 @@ def scan_repo(repo_path: str) -> RepoContext:
         database_candidates=[c.type for c in decision.candidates],
         app_port=context.app_port,
         route_source_files=len(context.route_source_files),
+        seed_excerpt=context.seed_excerpt is not None,
+        seed_truncated=context.seed_truncated,
     )
     return context
 
@@ -838,7 +883,10 @@ def _system_prompt() -> str:
         "Only reference a variable an earlier step in the same workflow captured. "
         "Cover the happy path and at least one error path. Every workflow must "
         "run against a freshly seeded database, so start from whatever creation "
-        "step it needs rather than assuming a record exists.\n"
+        "step it needs rather than assuming a record exists beyond the seed. When "
+        "the user message shows the seed file, use values that exist in it (real "
+        "SKUs, product ids, user names, discount codes) wherever a request names an "
+        "existing record, never placeholders like 'SKU-123' or 'example'.\n"
         "- normalize: ignore_fields and uuid_fields take field-path patterns like "
         "'*.created_at'. Suppress the fields that will differ on every run — "
         "timestamps, generated ids — so real differences stand out.\n"
@@ -907,6 +955,17 @@ def _user_message(
             f"Database (decided by the scan): {adapter.label}, database.type {decision.type}, "
             f"seed {decision.seed}. Include a database section."
         )
+        if context.seed_excerpt is not None:
+            note = (
+                f"\n(Truncated: only the first {SEED_EXCERPT_LINES} lines or {SEED_EXCERPT_BYTES // 1024} KB, "
+                "whichever is smaller, are shown.)"
+                if context.seed_truncated else ""
+            )
+            parts.append(
+                f"Seed file {decision.seed}: every workflow runs against a database seeded with it. "
+                "Use values that exist in it (real SKUs, ids, names, codes) in request bodies and paths "
+                f"instead of placeholders.{note}\n```\n{context.seed_excerpt.rstrip()}\n```"
+            )
         if context.datasets:
             parts.append("Datasets referenced:\n" + "\n".join(f"- {d}" for d in context.datasets))
         else:

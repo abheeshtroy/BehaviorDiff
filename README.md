@@ -131,7 +131,10 @@ The code also sets `database.seed` (a seed file in the database's format,
 `seed.sql` / `seed.json` with a TODO to create it) and, for MongoDB,
 `database.name` when the code uses a literal database name (`client["shop"]`).
 The model proposes the workflows, `observe_datasets` (from the tables or
-collections the scan found) and `normalize`.
+collections the scan found) and `normalize`. It sees the chosen seed file's
+start (its first 200 lines or 16 KB, whichever is smaller, with a note when
+that cuts it short) and is told to use values that exist in it, real SKUs and
+ids, instead of placeholders.
 
 **What you must check.** Read every `# TODO:` line. Besides the ones above:
 

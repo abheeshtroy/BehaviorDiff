@@ -367,6 +367,9 @@ def _print_scan(context, repo_path: Path) -> None:
     if decision.type is not None:
         how = "" if decision.confirmed else " (weak evidence: confirm it)"
         print(f"    Database:    {decision.type}{how}, seed {decision.seed}")
+        if context.seed_excerpt is not None:
+            sent = len(context.seed_excerpt.splitlines())
+            print(f"    Seed sent:   {sent} line(s){' (truncated)' if context.seed_truncated else ''}")
     else:
         print("    Database:    none decided")
     for candidate in decision.candidates:
