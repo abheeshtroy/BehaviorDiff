@@ -80,3 +80,11 @@ CREATE TABLE IF NOT EXISTS notes (
     body TEXT NOT NULL,
     noted_at TEXT NOT NULL
 );
+
+-- A cart's packing checklist, one row per step.
+CREATE TABLE IF NOT EXISTS checklist (
+    id TEXT PRIMARY KEY,
+    cart_id TEXT REFERENCES carts(id),
+    item TEXT NOT NULL,
+    added_at TEXT NOT NULL
+);

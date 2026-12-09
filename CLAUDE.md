@@ -44,6 +44,9 @@ Identity-aware matching (identity.py, matching.py, bodies.py; docs/design/identi
   - An identifier is fixed (same in both versions: seeded, repeated in every run, or held by
     both sides; compared exactly) or generated (maps one-to-one, never by position)
   - One graph-aware matcher pairs database records, outbound calls and unordered list elements
+  - Items pair on stable fields: per-run noise (calibration's candidates while measuring, the
+    measured unstable paths while comparing) is left out of pairing, never out of what a pair reports;
+    a group left with unpaired items on both sides is the items_unpaired notice
   - Values compare type-strictly; dict key order never matters
   - The pipeline collects fixed ids (matching.collect_fixed) before measuring and comparing
     ↓

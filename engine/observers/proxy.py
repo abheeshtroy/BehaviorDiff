@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from engine.identity import UUID_RE, Identity, Noise, excused, record_kinds
 from engine.manifest import MockResponse, NormalizeConfig, OutboundService
-from engine.matching import Item, changed_paths, match_items, star
+from engine.matching import Item, changed_paths, match_items, noise_candidates, part_noise, star
 
 log = structlog.get_logger(__name__)
 
@@ -74,6 +74,9 @@ class OutboundCallDiff(BaseModel):
     # Set when matching gave up its bounded search: some of these differences
     # may not be real.
     matching_exhausted: bool = False
+    # Endpoint groups whose calls ended unpaired on both sides: group ->
+    # (base count, target count). Those calls may be one call seen twice.
+    unpaired: dict[str, tuple[int, int]] = Field(default_factory=dict)
 
 
 def _decode_body(raw_body: bytes) -> Any:
@@ -92,7 +95,9 @@ def endpoint_of(call: OutboundCall) -> str:
     return f"{call.method.upper()} /" + "/".join("{id}" if UUID_RE.match(s) else s for s in segments)
 
 
-def call_items(calls: list[OutboundCall], service: str) -> list[Item]:
+def call_items(
+    calls: list[OutboundCall], service: str, noise: dict[str, Iterable[str]] | None = None
+) -> list[Item]:
     """The outbound adapter: each call is one item, grouped by service and endpoint.
 
     Calls to different services never pair. A call's parts are its path
@@ -103,13 +108,25 @@ def call_items(calls: list[OutboundCall], service: str) -> list[Item]:
     for call in calls:
         path, _, query = call.path.partition("?")
         segments = [s for s in path.split("/") if s]
-        items.append(Item(group=f"{service} {endpoint_of(call)}",
+        group = f"{service} {endpoint_of(call)}"
+        items.append(Item(group=group,
                           parts=[("path", segments),
                                  ("query", dict(urllib.parse.parse_qsl(query, keep_blank_values=True))),
                                  ("body", call.body)],
                           compared=["path", "query", "body"],
-                          payload=call))
+                          payload=call,
+                          noise=part_noise((noise or {}).get(group, ()), ("path", "query", "body"))))
     return items
+
+
+def call_noise_candidates(runs: list[list[OutboundCall]], service: str, i: Identity) -> dict[str, frozenset[str]]:
+    """Per endpoint group, calibration's noise candidates over one version's runs (matching.noise_candidates)."""
+    per_group: dict[str, list[list[Any]]] = {}
+    for n, run in enumerate(runs):
+        for item in call_items(run, service):
+            per_group.setdefault(item.group, [[] for _ in runs])[n].append(dict(item.parts))
+    out = {group: noise_candidates(values, i) for group, values in per_group.items()}
+    return {group: paths for group, paths in out.items() if paths}
 
 
 def unstable_call_paths(
@@ -119,6 +136,7 @@ def unstable_call_paths(
     service: str,
     fixed: Iterable[str] = frozenset(),
     flags: dict[str, bool] | None = None,
+    unpaired: set[str] | None = None,
 ) -> dict[str, Noise]:
     """Outbound calibration: per endpoint group, the paths (star form) that varied across identical runs.
 
@@ -127,11 +145,16 @@ def unstable_call_paths(
     gave up its bounded search.
     """
     flags = {} if flags is None else flags
+    # The pairing pre-pass: calls pair without the paths whose values are not
+    # the same multiset in every run; only paired calls' differences count.
+    candidates = call_noise_candidates(runs, service, Identity(config, fixed))
     result: dict[str, dict[str, set[str]]] = {}
     for later in runs[1:]:
         i = Identity(config, fixed)
-        m = match_items(call_items(runs[0], service), call_items(later, service), i)
+        m = match_items(call_items(runs[0], service, candidates), call_items(later, service, candidates), i)
         flags["exhausted"] = flags.get("exhausted", False) or m.exhausted
+        if unpaired is not None:
+            unpaired.update(m.unpaired)
         for b, t in m.pairs:
             kinds = result.setdefault(b.group, {})
             for p in changed_paths(b, t, i):
@@ -222,13 +245,18 @@ class ProxyObserver:
         unstable for its endpoint (unstable, keyed by the call's group,
         "<service> <METHOD> <path template>"), when the change is of a kind
         calibration observed there. Headers are not compared.
+
+        Calls pair without their endpoint's unstable paths, so two calls that
+        differ only in measured noise are the same call. An endpoint whose
+        calls end unpaired on both sides is named in unpaired.
         """
         identity = Identity(config, fixed)
-        m = match_items(call_items(base_calls, service), call_items(target_calls, service), identity)
+        m = match_items(call_items(base_calls, service, unstable), call_items(target_calls, service, unstable), identity)
         result = OutboundCallDiff(
             only_in_base=[item.payload for item in m.left_b],
             only_in_target=[item.payload for item in m.left_t],
             matching_exhausted=m.exhausted,
+            unpaired=m.unpaired,
         )
         for b, t in m.pairs:
             noise = (unstable or {}).get(b.group, Noise())

@@ -420,6 +420,24 @@ SCENARIOS = (
         subject="notes: extract the INSERT into a helper",
         body="So the import job can add notes the same way. No behaviour change.",
     ),
+    Scenario(
+        branch="bug/checklist-item-misspelt",
+        overlay="bug-checklist-item-misspelt",
+        subject="checklist: store items under their scanner names",
+        body="The warehouse scanners print their own names for each step; store those so the two match.",
+    ),
+    Scenario(
+        branch="bug/checklist-first-item-twice",
+        overlay="bug-checklist-first-item-twice",
+        subject="checklist: start the checklist with its first step",
+        body="Write the first step up front so a new checklist shows a current step straight away.",
+    ),
+    Scenario(
+        branch="noop/checklist-executemany",
+        overlay="noop-checklist-executemany",
+        subject="checklist: insert the items in one executemany",
+        body="One round trip instead of one per item. No behaviour change.",
+    ),
 )
 
 # The MySQL app's scenarios. Overlays still live in demo/variants/, prefixed

@@ -807,6 +807,30 @@ def test_calibration_observes_the_database_on_every_run(patched: _Patched) -> No
     assert observer_class.return_value.settled_snapshot.call_count == 6
 
 
+def test_the_database_comparison_pairs_records_without_the_measured_noise(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    patched.orchestrator.reset.return_value = _handles(with_dsns=True)
+    observer_class = MagicMock()
+    observer_class.diff.return_value = pipeline_module.DBDiff(datasets={})
+
+    with _patch_observer(observer_class):
+        list(run_pipeline(_manifest(with_database=True, calibration_runs=3)))
+
+    instability = patched.compare.call_args.kwargs["instability"]
+    assert observer_class.compare_deltas.call_args.kwargs["noise"] is instability.database
+
+
+def test_without_calibration_the_database_comparison_gets_no_noise(patched: _Patched) -> None:
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    observer_class = MagicMock()
+    observer_class.diff.return_value = pipeline_module.DBDiff(datasets={})
+
+    with _patch_observer(observer_class):
+        list(run_pipeline(_manifest(with_database=True, calibration_runs=1)))
+
+    assert observer_class.compare_deltas.call_args.kwargs["noise"] is None
+
+
 def test_attached_runs_skip_calibration_and_say_so(patched: _Patched) -> None:
     events = list(
         run_pipeline(_manifest(calibration_runs=3), base_url=BASE_URL, target_url=TARGET_URL)

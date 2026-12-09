@@ -46,7 +46,7 @@ from engine.identity import (
     same_value,
 )
 from engine.manifest import NormalizeConfig
-from engine.matching import Bags, Item, changed_paths, match_items, star
+from engine.matching import Bags, Item, changed_paths, match_items, noise_candidates, star
 from engine.normalizer import matches_list_pattern
 
 
@@ -59,17 +59,20 @@ def body_diff(
     path: str = "",
     *,
     declared: Iterable[str] | None = None,
+    noise: Iterable[str] = (),
 ) -> list[str]:
     """Changed paths between two documents. declared: the list patterns always matched as bags;
-    None means the manifest's normalize.unordered_lists (response bodies)."""
+    None means the manifest's normalize.unordered_lists (response bodies). noise: document-relative
+    paths (star form) that are per-run noise; a bag's elements pair without them, and every
+    path is still compared."""
     out: list[str] = []
-    _walk(b, t, path, i, ov, unordered, out, declared)
+    _walk(b, t, path, i, ov, unordered, out, declared, frozenset(noise))
     return out
 
 
 def _walk(
     b: Any, t: Any, path: str, i: Identity, ov: Overlay, unordered: set[str], out: list[str],
-    declared: Iterable[str] | None = None,
+    declared: Iterable[str] | None = None, noise: frozenset[str] = frozenset(),
 ) -> None:
     if isinstance(b, dict) and isinstance(t, dict):
         for key in sorted(set(b) | set(t), key=str):
@@ -79,11 +82,11 @@ def _walk(
             if key not in b or key not in t:
                 out.append(changed(child, b.get(key, _ABSENT), t.get(key, _ABSENT)))
                 continue
-            _walk(b[key], t[key], child, i, ov, unordered, out, declared)
+            _walk(b[key], t[key], child, i, ov, unordered, out, declared, noise)
         return
     if isinstance(b, list) and isinstance(t, list):
         if _unordered(path, i, unordered, declared):
-            out += _bag(b, t, path, i, ov)
+            out += _bag(b, t, path, i, ov, noise)
             return
         aligned: list[str] = []
         trial = ov.copy()
@@ -92,12 +95,12 @@ def _walk(
             if n >= len(b) or n >= len(t):
                 aligned.append(changed(child, b[n] if n < len(b) else _ABSENT, t[n] if n < len(t) else _ABSENT))
                 continue
-            _walk(b[n], t[n], child, i, trial, unordered, aligned, declared)
+            _walk(b[n], t[n], child, i, trial, unordered, aligned, declared, noise)
         if aligned and len(b) == len(t):
             # Same contents in a different order: say exactly that, never invent field changes.
             ov.commit()
             probe = _clone(i)
-            bagged = _bag(b, t, path, probe, Overlay(probe))
+            bagged = _bag(b, t, path, probe, Overlay(probe), noise)
             i.exhausted = i.exhausted or probe.exhausted
             if not bagged:
                 _adopt(i, probe)
@@ -132,21 +135,32 @@ def _adopt(i: Identity, probe: Identity) -> None:
     i.b2t, i.t2b, i.label_b, i.label_t = probe.b2t, probe.t2b, probe.label_b, probe.label_t
 
 
-def element_items(elements: list[dict[str, Any]]) -> list[Item]:
+def element_items(elements: list[dict[str, Any]], noise: Iterable[str] = ()) -> list[Item]:
     """The list-element adapter: each element of a bag-matched list is one item.
 
     Elements carry no fixed key and all sit in one group; each is compared as
-    a whole, with paths relative to the element.
+    a whole, with paths relative to the element. noise: element-relative
+    paths that are per-run noise, left out of what elements pair on.
     """
-    return [Item(group="[*]", parts=[("record", e)], compared=["record"], payload=e) for e in elements]
+    part_noise = {"record": frozenset(noise)} if noise else {}
+    return [Item(group="[*]", parts=[("record", e)], compared=["record"], payload=e, noise=part_noise) for e in elements]
 
 
-def _bag(b: list, t: list, path: str, i: Identity, ov: Overlay) -> list[str]:
+def element_noise(noise: Iterable[str], path: str) -> frozenset[str]:
+    """The document-relative noise paths under a list's elements, relative to the element."""
+    prefix = star(f"{path}[*]") + "."
+    return frozenset(star(p)[len(prefix):] for p in noise if star(p).startswith(prefix))
+
+
+def _bag(b: list, t: list, path: str, i: Identity, ov: Overlay, noise: frozenset[str] = frozenset()) -> list[str]:
     elem = f"{path}[*]"
     if all(isinstance(x, dict) for x in b + t):
         ov.commit()  # the matcher works on committed bindings
-        m = match_items(element_items(b), element_items(t), i)
+        inner = element_noise(noise, path)
+        m = match_items(element_items(b, inner), element_items(t, inner), i)
         i.exhausted = i.exhausted or m.exhausted
+        if m.unpaired:
+            i.unpaired[f"{star(elem)}"] = (len(m.left_b), len(m.left_t))
         out = [relabel(p, f"{elem}.{p}") for x, y in m.pairs for p in changed_paths(x, y, i)]
         out += [changed(elem, x.payload, _ABSENT) for x in m.left_b]
         out += [changed(elem, _ABSENT, y.payload) for y in m.left_t]
@@ -184,7 +198,7 @@ def _unmatched_scalars(b: list, t: list, elem: str, i: Identity) -> ChangedPath:
                        | {("absent", kind_of(x)) for x in t if key(x) in only_t})
 
 
-def record_diff(b: Any, t: Any, i: Identity, ov: Overlay, bags: Bags) -> list[str]:
+def record_diff(b: Any, t: Any, i: Identity, ov: Overlay, bags: Bags, noise: Iterable[str] = ()) -> list[str]:
     """A database record pair's changed paths, compared as bodies are, under a tentative overlay.
 
     body_diff commits id bindings as it settles lists; the matcher calls this
@@ -196,7 +210,7 @@ def record_diff(b: Any, t: Any, i: Identity, ov: Overlay, bags: Bags) -> list[st
     probe.b2t.update(ov.b2t)
     probe.t2b.update(ov.t2b)
     top = Overlay(probe)
-    out = body_diff(b, t, probe, top, set(bags.measured), declared=bags.declared)
+    out = body_diff(b, t, probe, top, set(bags.measured), declared=bags.declared, noise=noise)
     top.commit()
     for x, y in probe.b2t.items():
         if x not in i.b2t and x not in ov.b2t:
@@ -247,7 +261,8 @@ def detect_unordered(
 
 
 def calibrate(
-    runs: list[Any], config: NormalizeConfig, fixed: Iterable[str] = (), *, flags: dict[str, bool] | None = None
+    runs: list[Any], config: NormalizeConfig, fixed: Iterable[str] = (), *, flags: dict[str, bool] | None = None,
+    unpaired: set[str] | None = None,
 ) -> tuple[Noise, set[str]]:
     """(unstable paths, unordered list paths) for one HTTP step, from repeated runs of one version.
 
@@ -259,12 +274,17 @@ def calibrate(
     unordered: set[str] = set()
     for later in runs[1:]:
         _detect(runs[0], later, "", config, fixed, unordered, flags)
+    # The pairing pre-pass: a bag's elements pair without the paths whose
+    # values are not the same from run to run (matching.noise_candidates).
+    candidates = noise_candidates([[run] for run in runs], Identity(config, fixed))
     kinds: dict[str, set[str]] = {}
     for later in runs[1:]:
         i = Identity(config, fixed)
-        for p in body_diff(runs[0], later, i, Overlay(i), unordered):
+        for p in body_diff(runs[0], later, i, Overlay(i), unordered, noise=candidates):
             record_kinds(kinds, star(p), p)
         flags["exhausted"] = flags.get("exhausted", False) or i.exhausted
+        if unpaired is not None:
+            unpaired.update(i.unpaired)
     return Noise(kinds, [kinds]), unordered
 
 
@@ -300,8 +320,8 @@ def compare_step(
 
     unstable is calibrate's Noise (base and target merged with Noise(paths,
     versions)); a change is set aside only if it is of a kind calibration
-    observed at its path.
+    observed at its path. A bag's elements pair without its unstable paths.
     """
     i = Identity(config, fixed)
-    found = body_diff(b, t, i, Overlay(i), set(unordered))
+    found = body_diff(b, t, i, Overlay(i), set(unordered), noise=unstable)
     return [p for p in found if not excused(unstable, star(p), p)]
