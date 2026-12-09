@@ -140,6 +140,9 @@ class PostgresAdapter(DatastoreAdapter):
     def host_dsn(self, instance: Instance) -> str:
         return _dsn(LOOPBACK, _server(instance).host_port)
 
+    def connection_hint(self) -> str:
+        return 'connect with DATABASE_URL or the PG* variables (PGHOST, PGDATABASE, ...) the engine sets'
+
     def observer(self, dsn: str) -> DatastoreObserver:
         return PostgresObserver(dsn)
 

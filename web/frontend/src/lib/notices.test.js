@@ -26,10 +26,21 @@ describe("runNotices", () => {
       "unkeyed_dataset",
       "unobserved_view",
       "json_unparsed",
+      "database_untouched",
     ];
     for (const notice of runNotices({ notices: codes })) {
       expect(notice.title).not.toBe("Notice");
     }
+  });
+
+  it("says no workflow changed the database and names the connection to check", () => {
+    const [notice] = runNotices({
+      notices: ["database_untouched"],
+      notice_subjects: { database_untouched: ["open the file at SQLITE_PATH, not a path in the app's own code"] },
+    });
+    expect(notice.title).toBe("No workflow changed the database");
+    expect(notice.text).toMatch(/check that it uses the connection the engine gives it/);
+    expect(notice.text).toMatch(/\(open the file at SQLITE_PATH, not a path in the app's own code\)$/);
   });
 
   it("shows an unknown code as it is rather than dropping it", () => {

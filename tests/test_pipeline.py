@@ -20,8 +20,10 @@ from ai.classifier import ClassificationResult, ClassifiedFinding
 from ai.intent import ChangeIntent
 from ai.workflow_gen import ProposedWorkflow, WorkflowProposal
 from engine import pipeline as pipeline_module
+from engine.datastores import mongodb as mongo_adapter
 from engine.datastores import mysql as mysql_adapter
 from engine.datastores import postgres as pg_adapter
+from engine.datastores import sqlite as sqlite_adapter
 from engine.comparator import ComparisonMetadata, ComparisonResult, Finding, NoiseSummary
 from engine.manifest import Manifest, parse_manifest
 from engine.observers.proxy import OutboundCall
@@ -1121,6 +1123,9 @@ def _writes_on_run(patched: _Patched, writes: dict[str, tuple[str, dict[str, Any
     return runs
 
 
+WRITES_PRODUCTS = {BASE_DSN: ("products", {"_id": "p"}), TARGET_DSN: ("products", {"_id": "p"})}
+
+
 def test_a_dataset_a_workflow_creates_is_observed_against_an_empty_before(fakestore: _Patched) -> None:
     _writes_on_run(fakestore, {BASE_DSN: ("order_events", {"_id": "e"}), TARGET_DSN: ("orders_events", {"_id": "e"})})
 
@@ -1170,6 +1175,7 @@ def test_a_named_dataset_neither_version_ever_has_is_a_notice(fakestore: _Patche
 
 
 def test_named_datasets_that_exist_raise_no_notice(fakestore: _Patched) -> None:
+    _writes_on_run(fakestore, WRITES_PRODUCTS)  # a workflow that writes: no database_untouched
     list(run_pipeline(_fakestore_manifest(observe=["products"])))
     assert fakestore.compare.call_args.kwargs["run_notices"] == {}
 
@@ -1179,6 +1185,7 @@ def test_the_adapter_s_run_notices_from_both_versions_reach_the_comparison(fakes
         BASE_DSN: {"unobserved_database_written": ["shop"]},
         TARGET_DSN: {"unobserved_database_written": ["shop", "audit"]},
     }
+    _writes_on_run(fakestore, WRITES_PRODUCTS)  # a workflow that writes: no database_untouched
     list(run_pipeline(_fakestore_manifest()))
     assert fakestore.compare.call_args.kwargs["run_notices"] == {"unobserved_database_written": ["audit", "shop"]}
 
@@ -1192,6 +1199,7 @@ def test_discovered_datasets_without_key_fields_are_a_notice_naming_them(fakesto
     _FakeStore.unkeyed = {"audit_log"}
     _FakeStore.state[BASE_DSN]["audit_log"] = [{"v": 1}]
     _FakeStore.state[TARGET_DSN]["audit_log"] = [{"v": 1}]
+    _writes_on_run(fakestore, WRITES_PRODUCTS)  # a workflow that writes: no database_untouched
 
     events = list(run_pipeline(_fakestore_manifest()))
 
@@ -1202,6 +1210,7 @@ def test_discovered_datasets_without_key_fields_are_a_notice_naming_them(fakesto
 def test_named_datasets_raise_no_unkeyed_notice_for_tables_the_manifest_left_out(fakestore: _Patched) -> None:
     _FakeStore.unkeyed = {"audit_log"}
     _FakeStore.state[BASE_DSN]["audit_log"] = [{"v": 1}]
+    _writes_on_run(fakestore, WRITES_PRODUCTS)  # a workflow that writes: no database_untouched
     list(run_pipeline(_fakestore_manifest(observe=["products"])))
     assert fakestore.compare.call_args.kwargs["run_notices"] == {}
 
@@ -1213,3 +1222,73 @@ def test_the_adapter_s_database_version_reaches_the_comparison(fakestore: _Patch
 
 def test_the_default_adapter_hook_records_no_version() -> None:
     assert pg_adapter.PostgresAdapter().database_version(BASE_DSN) is None
+
+
+# -- database_untouched: no workflow changed the observed database -----------------------
+
+
+def test_a_run_whose_workflows_change_nothing_in_either_version_is_a_notice(fakestore: _Patched) -> None:
+    list(run_pipeline(_fakestore_manifest()))
+    hint = _FakeAdapter().connection_hint()
+    assert fakestore.compare.call_args.kwargs["run_notices"] == {"database_untouched": [hint]}
+
+
+@pytest.mark.parametrize("side", [BASE_DSN, TARGET_DSN])
+def test_a_write_in_either_version_raises_no_untouched_notice(fakestore: _Patched, side: str) -> None:
+    _writes_on_run(fakestore, {side: ("products", {"_id": "p"})})
+    list(run_pipeline(_fakestore_manifest()))
+    assert "database_untouched" not in fakestore.compare.call_args.kwargs["run_notices"]
+
+
+def test_a_modified_or_deleted_record_counts_as_a_write(fakestore: _Patched) -> None:
+    def run(workflows: Any, handles: Any, client: Any = None) -> list[WorkflowResult]:
+        _FakeStore.state[TARGET_DSN]["products"] = [{"_id": "p1", "stock": 4}]
+        _FakeStore.state[BASE_DSN]["products"] = []
+        return [_workflow_result(workflow.name) for workflow in workflows]
+
+    fakestore.run_workflows.side_effect = run
+    list(run_pipeline(_fakestore_manifest()))
+    assert "database_untouched" not in fakestore.compare.call_args.kwargs["run_notices"]
+
+
+def test_only_the_comparison_run_decides_untouched(fakestore: _Patched) -> None:
+    """A calibration run that wrote doesn't count: the notice is about the run being compared."""
+    runs = {"n": 0}
+
+    def run(workflows: Any, handles: Any, client: Any = None) -> list[WorkflowResult]:
+        runs["n"] += 1
+        if runs["n"] == 1:  # the calibration run, on base
+            _FakeStore.state[BASE_DSN]["products"].append({"_id": "c"})
+        return [_workflow_result(workflow.name) for workflow in workflows]
+
+    def reset() -> RunHandles:
+        for dsn in (BASE_DSN, TARGET_DSN):
+            _FakeStore.state[dsn] = {"products": [{"_id": "p1", "stock": 5}]}
+        return _handles(with_dsns=True)
+
+    fakestore.run_workflows.side_effect = run
+    fakestore.orchestrator.reset.side_effect = reset
+    list(run_pipeline(_fakestore_manifest(calibration_runs=2)))
+    assert "database_untouched" in fakestore.compare.call_args.kwargs["run_notices"]
+
+
+def test_an_attached_run_points_at_the_dsns_it_was_given(fakestore: _Patched) -> None:
+    list(run_pipeline(_fakestore_manifest(), base_url=BASE_URL, target_url=TARGET_URL,
+                      base_db_dsn=BASE_DSN, target_db_dsn=TARGET_DSN))
+    [hint] = fakestore.compare.call_args.kwargs["run_notices"]["database_untouched"]
+    assert "--base-db-dsn and --target-db-dsn" in hint
+
+
+@pytest.mark.parametrize(
+    ("adapter", "names"),
+    [
+        (pg_adapter.PostgresAdapter(), ["DATABASE_URL", "PGHOST"]),
+        (mysql_adapter.MySQLAdapter(), ["DATABASE_URL", "MYSQL_HOST"]),
+        (mongo_adapter.MongoAdapter(), ["MONGODB_URI", "MONGODB_DB"]),
+        (sqlite_adapter.SqliteAdapter(), ["SQLITE_PATH", "not a path in the app's own code"]),
+    ],
+)
+def test_each_adapter_names_the_connection_it_gives_the_app(adapter: Any, names: list[str]) -> None:
+    hint = adapter.connection_hint()
+    for name in names:
+        assert name in hint

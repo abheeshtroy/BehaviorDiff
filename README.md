@@ -340,6 +340,12 @@ the wait between reads and `database.settle_timeout` (default `5` s) caps it,
 logging a warning if the datasets never went quiet; `settle_timeout: 0` takes a
 single snapshot. A write delayed by longer than one interval after the previous
 change is not waited for.
+If, in the comparison run, every observed dataset holds the same records before
+and after the workflows in both versions, the run carries a `database_untouched`
+notice: no workflow changed the observed database. That is expected when the
+workflows only read; if the app writes data, check that it uses the connection
+the engine gives it (the notice names it: for SQLite, the file at `SQLITE_PATH`,
+not a path in the app's own code). It is informational, never a finding.
 Capture selectors must name a response-body field, such as `$.cart_id`; whole-response
 selectors `$` and `$.` are not supported.
 

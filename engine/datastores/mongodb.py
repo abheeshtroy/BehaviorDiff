@@ -251,6 +251,9 @@ class MongoAdapter(DatastoreAdapter):
         server = _server(instance)
         return _dsn(LOOPBACK, server.host_port, server.database_name)
 
+    def connection_hint(self) -> str:
+        return 'connect with MONGODB_URI (or DATABASE_URL, MONGO_URL) and the database in MONGODB_DB, as the engine sets them'
+
     def observer(self, dsn: str) -> DatastoreObserver:
         return MongoObserver(dsn)
 

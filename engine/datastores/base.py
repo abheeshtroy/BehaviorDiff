@@ -200,6 +200,14 @@ class DatastoreAdapter(ABC):
         """
         return {}
 
+    def connection_hint(self) -> str:
+        """How an app reaches the database the engine provisions, for the database_untouched notice.
+
+        One line naming the env vars app_environment sets, which the app must
+        read rather than a connection of its own. Default: the generic advice.
+        """
+        return "connect through the settings the engine passes in the app's environment"
+
     def database_version(self, dsn: str) -> str | None:
         """The version of the database software that reads dsn, for the run's metadata. Default: not recorded.
 
