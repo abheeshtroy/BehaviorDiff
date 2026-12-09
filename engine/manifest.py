@@ -36,6 +36,48 @@ class ManifestError(Exception):
     """Raised when a manifest fails to load or validate."""
 
 
+# The engine's field-path syntax, for ignore_fields, uuid_fields and the
+# unordered_lists of normalize and database: dot-joined key names relative to
+# the document (a response body, a record), "[*]" for every element of a list
+# or "[N]" for one, and "*" for any run of characters ("*.id", "meta.tags",
+# "lines[*].codes"). Not JSONPath, not SQL JSON operators.
+_SQL_JSON_OPERATOR = re.compile(r"\s*->>?\s*(?:'([^']*)'|([^.\s'>-]*))")
+
+
+def corrected_path(path: str) -> str:
+    """path rewritten in the engine's dotted star form: no "$", no "->"/"->>", no empty segments."""
+    fixed = _SQL_JSON_OPERATOR.sub(lambda m: "." + (m.group(1) if m.group(1) is not None else m.group(2)), path.strip())
+    if fixed.startswith("$.."):
+        fixed = "*." + fixed[3:]  # JSONPath's descent to any depth: what "*." matches
+    elif fixed.startswith("$"):
+        fixed = fixed[1:]
+    segments = [segment for segment in fixed.split(".") if segment]
+    return ".".join(segments)
+
+
+def check_path(path: str) -> str:
+    """Return path if it is in the engine's dotted star form; raise ValueError showing the corrected form."""
+    stripped = path.strip()
+    if stripped == "$" or stripped.startswith(("$.", "$[")):
+        problem = "is JSONPath"
+    elif "->" in stripped:
+        problem = "uses a SQL JSON operator"
+    elif any(not segment for segment in stripped.split(".")):
+        problem = "has an empty segment"
+    else:
+        return path
+    corrected = corrected_path(stripped)
+    if not corrected:
+        raise ValueError(
+            f"{path!r} {problem}: the engine's paths are relative to the document, so the whole "
+            "document has no path; name the fields inside it (\"*.id\", \"items\")"
+        )
+    raise ValueError(
+        f"{path!r} {problem}; the engine's paths are dotted and relative to the document, with "
+        f'"[*]" for list elements and "*" for any run of characters: use "{corrected}"'
+    )
+
+
 class StrictModel(BaseModel):
     """Base model that rejects unknown fields so typos fail loudly."""
 
@@ -139,6 +181,10 @@ class DatabaseConfig(StrictModel):
             for path in paths:
                 if not path.strip():
                     raise ValueError(f"unordered_lists[{dataset!r}] entries must not be blank")
+                try:
+                    check_path(path)
+                except ValueError as exc:
+                    raise ValueError(f"unordered_lists[{dataset!r}]: {exc}") from None
         return value
 
     @model_validator(mode="after")
@@ -300,6 +346,13 @@ class NormalizeConfig(StrictModel):
     def identifier_pattern(self) -> re.Pattern[str] | None:
         """Plain strings of this shape are identifiers in this run, besides UUIDs and uuid_fields."""
         return self._identifier_pattern
+
+    @field_validator("ignore_fields", "uuid_fields", "unordered_lists")
+    @classmethod
+    def paths_in_the_engine_s_syntax(cls, value: list[str]) -> list[str]:
+        for path in value:
+            check_path(path)
+        return value
 
     @field_validator("ignore_record_order")
     @classmethod

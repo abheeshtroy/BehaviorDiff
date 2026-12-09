@@ -12,7 +12,7 @@ import structlog
 
 from ai.classifier import ClassificationResult
 from ai.intent import ChangeIntent
-from ai.manifest_gen import ManifestGenerationError, generate_manifest, scan_repo
+from ai.manifest_gen import ManifestGenerationError, generate_manifest, manifest_problem, scan_repo
 from ai.workflow_gen import WorkflowProposal
 from engine.comparator import NOTICE_MESSAGES, NoiseSummary
 from engine.datastores.base import DatastoreDsnError
@@ -341,6 +341,13 @@ def _run_init(args) -> int:
         return 2
 
     print(f"\n  Wrote {out_path}")
+    problem = manifest_problem(manifest_yaml)
+    if problem is not None:
+        print(
+            f"\n  The generated manifest does not validate yet. Fix {out_path.name} before running:\n"
+            + "\n".join(f"    {line}" for line in problem[1].splitlines()),
+            file=sys.stderr,
+        )
     print("  Review it before running — the workflows and observed tables are proposals.\n")
     return 0
 

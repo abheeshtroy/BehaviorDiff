@@ -476,6 +476,30 @@ def test_system_prompt_carries_the_manifest_schema(sample_repo: Path):
     assert "numeric_tolerance" in system
 
 
+def test_system_prompt_states_the_engine_s_path_syntax_with_examples(sample_repo: Path):
+    stub = _StubClient(text=VALID_MANIFEST)
+    with _patch_client(stub):
+        generate_manifest(str(sample_repo))
+
+    system = stub.calls[0]["system"]
+    for example in ("'items[*].sku'", "'meta.tags'", "not '$.lines'", "not\n'meta->tags'".replace("\n", " ")):
+        assert example in system, example
+    assert "neither JSONPath nor SQL" in system
+
+
+def test_a_reply_using_jsonpath_for_a_list_path_is_logged_as_invalid(sample_repo: Path):
+    reply = VALID_MANIFEST + "\nnormalize:\n  unordered_lists:\n    - $.lines\n"
+    stub = _StubClient(text=reply)
+    with _patch_client(stub), capture_logs() as logs:
+        result = generate_manifest(str(sample_repo))
+
+    assert "$.lines" in result  # returned for the user to fix, as any invalid manifest is
+    (warning,) = _events(logs, "generated_manifest_invalid")
+    assert warning["stage"] == "schema"
+    assert "normalize.unordered_lists" in warning["error"]
+    assert 'use "lines"' in warning["error"]
+
+
 def test_scan_results_are_sent_as_the_user_message(sample_repo: Path):
     stub = _StubClient(text=VALID_MANIFEST)
     with _patch_client(stub):

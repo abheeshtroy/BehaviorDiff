@@ -839,9 +839,18 @@ def _system_prompt() -> str:
         "Cover the happy path and at least one error path. Every workflow must "
         "run against a freshly seeded database, so start from whatever creation "
         "step it needs rather than assuming a record exists.\n"
-        "- normalize: ignore_fields and uuid_fields take glob patterns like "
+        "- normalize: ignore_fields and uuid_fields take field-path patterns like "
         "'*.created_at'. Suppress the fields that will differ on every run — "
-        "timestamps, generated ids — so real differences stand out.\n\n"
+        "timestamps, generated ids — so real differences stand out.\n"
+        "- Field paths: ignore_fields, uuid_fields, normalize.unordered_lists and "
+        "database.unordered_lists use the engine's own path syntax, which is neither "
+        "JSONPath nor SQL. A path is dot-joined key names relative to the document "
+        "(a response body, a database record), with '[*]' for every element of a "
+        "list and '*' for any run of characters: '*.created_at', 'order_id', "
+        "'items[*].sku', 'meta.tags', 'lines'. Never start a path with '$': write "
+        "'lines', not '$.lines'. Never use SQL JSON operators: write 'meta.tags', not "
+        "'meta->tags' or \"meta->>'tags'\". No empty segments ('a..b', '.a'). Only "
+        "capture selectors in workflow steps are JSONPath.\n\n"
         "Use only the routes you are given. Do not invent an endpoint that is not "
         "in the route list. Where the scan is silent, choose a conservative "
         "default and mark it with a YAML comment beginning '# TODO:' so the user "
@@ -1029,6 +1038,25 @@ def _strip_code_fence(text: str) -> str:
     return "\n".join(lines[1:]).strip()
 
 
+def manifest_problem(manifest_yaml: str) -> tuple[str, str] | None:
+    """Why a generated manifest doesn't validate, as (stage, error), or None when it does.
+
+    stage is "yaml" (it doesn't parse) or "schema" (it parses but the manifest
+    is invalid: a path in JSONPath rather than the engine's syntax, say).
+    """
+    try:
+        data = yaml.safe_load(manifest_yaml)
+    except yaml.YAMLError as exc:
+        return "yaml", str(exc)
+    if data is None:
+        return "yaml", "document is empty"
+    try:
+        parse_manifest(data, source="<generated manifest>")
+    except ManifestError as exc:
+        return "schema", str(exc)
+    return None
+
+
 def _validate(manifest_yaml: str) -> None:
     """Parse the generated YAML, logging rather than raising on failure.
 
@@ -1036,22 +1064,13 @@ def _validate(manifest_yaml: str) -> None:
     worth more to someone about to open it in an editor than an exception that
     leaves them with an empty file, so a failure here is reported, not fatal.
     """
-    try:
-        data = yaml.safe_load(manifest_yaml)
-    except yaml.YAMLError as exc:
-        log.warning("generated_manifest_invalid", stage="yaml", error=str(exc))
+    problem = manifest_problem(manifest_yaml)
+    if problem is not None:
+        stage, error = problem
+        log.warning("generated_manifest_invalid", stage=stage, error=error)
         return
 
-    if data is None:
-        log.warning("generated_manifest_invalid", stage="yaml", error="document is empty")
-        return
-
-    try:
-        manifest = parse_manifest(data, source="<generated manifest>")
-    except ManifestError as exc:
-        log.warning("generated_manifest_invalid", stage="schema", error=str(exc))
-        return
-
+    manifest = parse_manifest(yaml.safe_load(manifest_yaml), source="<generated manifest>")
     log.info(
         "generated_manifest_valid",
         app=manifest.app.name,
