@@ -227,6 +227,10 @@ class Identity:
         # Set when a match in this scope gave up its bounded search: results
         # may include false differences, and the run says so.
         self.exhausted = False
+        # Unordered lists (star form) whose elements ended unpaired on both
+        # sides: path -> (base count, target count). Their added and removed
+        # elements may be one element seen twice, and the run says so.
+        self.unpaired: dict[str, tuple[int, int]] = {}
 
     def is_identifier(self, path: str, value: Any) -> bool:
         registered = _registered(value)

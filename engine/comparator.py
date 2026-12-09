@@ -67,6 +67,10 @@ NOTICE_UNOBSERVED_COLLECTION = "unobserved_collection"
 # After the workflows, a database other than the observed one held data: the
 # app wrote somewhere the run does not observe.
 NOTICE_UNOBSERVED_DATABASE_WRITTEN = "unobserved_database_written"
+# A group of items (a dataset's records, an endpoint's calls, an unordered
+# list's elements) ended with unpaired items on both sides: an item reported
+# added and another reported removed may be one item seen twice.
+NOTICE_ITEMS_UNPAIRED = "items_unpaired"
 
 # What each notice means, for a person reading the run.
 NOTICE_MESSAGES: dict[str, str] = {
@@ -90,6 +94,11 @@ NOTICE_MESSAGES: dict[str, str] = {
     NOTICE_UNOBSERVED_DATABASE_WRITTEN: (
         "After the workflows ran, databases other than the observed one held data: the app wrote "
         "somewhere this run does not observe, so changes there are not compared."
+    ),
+    NOTICE_ITEMS_UNPAIRED: (
+        "Some records, outbound calls or list elements could not all be paired between the "
+        "versions: a group was left with unpaired items on both sides. An item reported as added "
+        "and another reported as removed there may be the same item, changed."
     ),
 }
 
@@ -172,6 +181,17 @@ class ComparisonResult(BaseModel):
     notice_subjects: dict[str, list[str]] = Field(default_factory=dict)
 
 
+def _body_relative(unstable: Iterable[str]) -> set[str]:
+    """A step's unstable body paths ("body.items[*].at"), relative to the body ("items[*].at")."""
+    out: set[str] = set()
+    for p in unstable:
+        if p.startswith("body."):
+            out.add(p[len("body."):])
+        elif p.startswith("body["):
+            out.add(p[len("body"):])
+    return out
+
+
 def describe_body_paths(paths: list[str]) -> str:
     """Changed body paths for a summary: star form, each once, list reorders said plainly.
 
@@ -197,10 +217,13 @@ def _compare_http(
     unstable: Noise,
     unordered: set[str],
     flags: dict[str, bool],
+    unpaired: list[str],
 ) -> tuple[Finding | None, bool]:
     """The step's finding, or None when it was noise; the flag says measurement suppressed it.
 
-    flags["exhausted"] is set when matching the body's lists gave up its search.
+    flags["exhausted"] is set when matching the body's lists gave up its search;
+    a bag list whose elements ended unpaired on both sides is added to unpaired.
+    A bag's elements pair without the step's unstable paths.
 
     The body is compared path by path under the identity rules
     (engine/bodies.py): each step's body is its own identity scope, generated
@@ -209,8 +232,11 @@ def _compare_http(
     as unordered are matched as a bag.
     """
     identity = Identity(config, fixed)
-    changed = body_diff(diff.base.body, diff.target.body, identity, Overlay(identity), set(unordered))
+    changed = body_diff(diff.base.body, diff.target.body, identity, Overlay(identity), set(unordered),
+                        noise=_body_relative(unstable))
     flags["exhausted"] = flags["exhausted"] or identity.exhausted
+    for path, (nb, nt) in identity.unpaired.items():
+        unpaired.append(f"http {diff.workflow}[{diff.step_index}] {body_path(path)} (base {nb}, target {nt})")
 
     # A header is a field like any other, so the manifest's ignore rules apply
     # to it under the path "headers.<name>". Without this, a volatile header
@@ -413,6 +439,7 @@ def compare(
     measured = instability or MeasuredInstability()
     noise = NoiseSummary(calibration_runs=measured.runs)
     flags = {"exhausted": measured.matching_exhausted}
+    unpaired: list[str] = []
 
     for http_diff in http_diffs:
         finding, by_measurement = _compare_http(
@@ -422,6 +449,7 @@ def compare(
             measured.http_noise(http_diff.workflow, http_diff.step_index),
             measured.http_unordered_paths(http_diff.workflow, http_diff.step_index),
             flags,
+            unpaired,
         )
         if finding is None:
             noise.http_suppressed += 1
@@ -439,10 +467,12 @@ def compare(
         noise.database_suppressed += suppressed
         noise.measured_database_suppressed += measured_suppressed
         flags["exhausted"] = flags["exhausted"] or database_diff.matching_exhausted
+        unpaired += [f"database {group} (base {nb}, target {nt})" for group, (nb, nt) in database_diff.unpaired.items()]
 
     if outbound_diff is not None:
         findings.extend(_compare_outbound(outbound_diff))
         flags["exhausted"] = flags["exhausted"] or outbound_diff.matching_exhausted
+        unpaired += [f"outbound {group} (base {nb}, target {nt})" for group, (nb, nt) in outbound_diff.unpaired.items()]
 
     notices: list[str] = []
     if measured.runs <= 1 and database_diff is None:
@@ -450,6 +480,10 @@ def compare(
     if flags["exhausted"]:
         notices.append(NOTICE_MATCHING_INCONCLUSIVE)
     subjects: dict[str, list[str]] = {}
+    unpaired += [f"calibration, {where}" for where in measured.unpaired]
+    if unpaired:
+        notices.append(NOTICE_ITEMS_UNPAIRED)
+        subjects[NOTICE_ITEMS_UNPAIRED] = sorted(set(unpaired))
     for code, names in sorted((run_notices or {}).items()):
         notices.append(code)
         if names:

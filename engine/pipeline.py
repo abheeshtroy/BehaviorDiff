@@ -366,6 +366,7 @@ def run_pipeline(
                 fixed=fixed,
                 unordered=instability.database_unordered if instability is not None else None,
                 declared=manifest.database.unordered_lists,
+                noise=instability.database if instability is not None else None,
             )
 
         # Observe outbound calls. One proxy pair per manifest outbound service,

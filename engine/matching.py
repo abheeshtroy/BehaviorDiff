@@ -91,6 +91,11 @@ class Item:
     key_paths: frozenset[str] = frozenset()
     payload: Any = None
     bags: Bags | None = None
+    # Per part name, paths (relative to the part; star form or exact) that are
+    # per-run noise: calibration's candidates while it measures, the measured
+    # unstable paths while comparing. Left out of what items pair on, never
+    # out of what a pair reports.
+    noise: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -100,6 +105,17 @@ class Match:
     left_t: list[Item]           # Items only target produced
     structurally_different: bool
     exhausted: bool              # the search gave up somewhere: results may include false differences
+
+    @property
+    def unpaired(self) -> dict[str, tuple[int, int]]:
+        """Groups that ended with unpaired items on both sides: group -> (base count, target count).
+
+        Their added and removed items may be one item seen twice, which the
+        matcher could not tell.
+        """
+        b = Counter(item.group for item in self.left_b)
+        t = Counter(item.group for item in self.left_t)
+        return {group: (b[group], t[group]) for group in sorted(set(b) & set(t))}
 
 
 class Rec:
@@ -119,24 +135,52 @@ def has_list(value: Any) -> bool:
     return isinstance(value, dict) and any(has_list(v) for v in value.values())
 
 
-def part_diff(va: Any, vb: Any, i: Identity, ov: Overlay, bags: Bags | None) -> list[str]:
+def part_diff(
+    va: Any, vb: Any, i: Identity, ov: Overlay, bags: Bags | None, noise: frozenset[str] = frozenset()
+) -> list[str]:
     """Paths where two values of a part differ: by position, or as bodies are compared when bags is set.
 
     Without a list in either value the two ways agree, so the plain walk is used.
+    noise only steers how the elements of bag lists inside the part pair up.
     """
     if bags is None or not (has_list(va) or has_list(vb)):
         return diff_paths(va, vb, i, ov)
     from engine.bodies import record_diff  # bodies builds on this module
 
-    return record_diff(va, vb, i, ov, bags)
+    return record_diff(va, vb, i, ov, bags, noise)
 
 
 def parts_diff(
-    a: list[tuple[str, Any]], b: list[tuple[str, Any]], i: Identity, ov: Overlay, bags: Bags | None = None
+    a: list[tuple[str, Any]], b: list[tuple[str, Any]], i: Identity, ov: Overlay, bags: Bags | None = None,
+    noise: dict[str, frozenset[str]] | None = None,
 ) -> list[str]:
     out: list[str] = []
     for (name, va), (_, vb) in zip(a, b):
-        out += [f"{name}:{p}" if p else name for p in part_diff(va, vb, i, ov, bags)]
+        out += [f"{name}:{p}" if p else name
+                for p in part_diff(va, vb, i, ov, bags, (noise or {}).get(name, frozenset()))]
+    return out
+
+
+def noisy(path: str, noise: frozenset[str]) -> bool:
+    """Whether a path (relative to its part) is one of the noise paths, as written or in star form."""
+    return bool(noise) and bool(path) and (path in noise or star(path) in noise)
+
+
+def pairing_diff(b: Item, t: Item, i: Identity, ov: Overlay) -> list[str]:
+    """What keeps two items from pairing: every differing path except their group's noise paths.
+
+    Ids are still bound across every path, noise included, so a pair holds one
+    consistent id mapping. What the pair then reports is changed_paths, which
+    leaves nothing out.
+    """
+    found = parts_diff(b.parts, t.parts, i, ov, b.bags, b.noise)
+    if not b.noise:
+        return found
+    out = []
+    for p in found:
+        name, _, rest = p.partition(":")
+        if not noisy(rest, b.noise.get(name, frozenset())):
+            out.append(p)
     return out
 
 
@@ -146,24 +190,35 @@ def changed_paths(b: Item, t: Item, i: Identity) -> list[str]:
     parts_b, parts_t = dict(b.parts), dict(t.parts)
     single = len(b.compared) == 1
     for name in b.compared:
-        for p in part_diff(parts_b[name], parts_t[name], i, Overlay(i), b.bags):
+        for p in part_diff(parts_b[name], parts_t[name], i, Overlay(i), b.bags, b.noise.get(name, frozenset())):
             out.append(p if single else relabel(p, name if not p else f"{name}{p}" if p.startswith("[") else f"{name}.{p}"))
     return out
 
 
-def _labelize(value: Any, i: Identity, path: str, edges: list[tuple[str, str]], bags: Bags | None = None) -> Any:
+def _labelize(
+    value: Any, i: Identity, path: str, edges: list[tuple[str, str]], bags: Bags | None = None,
+    noise: frozenset[str] = frozenset(),
+) -> Any:
+    if noise and noisy(path, noise):
+        # Noise says nothing about which item this is: left out of the label,
+        # but the ids under it still tie the item into the graph.
+        _labelize(value, i, path, edges, bags)
+        return ("n",)
     if isinstance(value, dict):
         items = []
         for key in sorted(value, key=str):
             child = f"{path}.{key}" if path else str(key)
-            if not i.ignored(child):
-                items.append((str(key), _labelize(value[key], i, child, edges, bags)))
+            if i.ignored(child):
+                continue
+            label = _labelize(value[key], i, child, edges, bags, noise)
+            if label != ("n",):  # a noisy field present or absent: the same item either way
+                items.append((str(key), label))
         return ("d", tuple(items))
     if isinstance(value, list):
         if bags is not None and bags.is_bag(path):
             # A bag's fingerprint and its edges ignore element order.
-            return ("b", tuple(sorted((_labelize(c, i, f"{path}[*]", edges, bags) for c in value), key=repr)))
-        return ("l", tuple(_labelize(c, i, f"{path}[{n}]", edges, bags) for n, c in enumerate(value)))
+            return ("b", tuple(sorted((_labelize(c, i, f"{path}[*]", edges, bags, noise) for c in value), key=repr)))
+        return ("l", tuple(_labelize(c, i, f"{path}[{n}]", edges, bags, noise) for n, c in enumerate(value)))
     if i.is_generated(path, value):
         edges.append((path, value))
         return ("g",)
@@ -184,7 +239,7 @@ def _build(items: list[Item], side: str, i: Identity) -> tuple[list[Rec], dict[s
         labels, edges = [], []
         for name, value in item.parts:
             part_edges: list[tuple[str, str]] = []
-            labels.append((name, _labelize(value, i, "", part_edges, item.bags)))
+            labels.append((name, _labelize(value, i, "", part_edges, item.bags, item.noise.get(name, frozenset()))))
             edges += [(f"{name}:{p}", g) for p, g in part_edges]
         r.label, r.edges = (item.group, tuple(labels)), edges
         r.gen_key = not item.keyvals or any(v is _ABSENT or i.is_generated(f, v) for f, v in item.keyvals)
@@ -272,7 +327,7 @@ def _map_component(
         for bn in cls_b[c]:
             for k, tn in enumerate(free):
                 trial = ov.copy()
-                if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial, rb[bn].item.bags):
+                if not pairing_diff(rb[bn].item, rt[tn].item, i, trial):
                     ov = trial
                     pairs.append((bn, tn))
                     free.pop(k)
@@ -307,7 +362,7 @@ def _map_component(
             if budget[0] < 0:
                 return None
             trial = ov.copy()
-            if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial, rb[bn].item.bags):
+            if not pairing_diff(rb[bn].item, rt[tn].item, i, trial):
                 found = solve(k + 1, used | {tn}, trial, acc + [(bn, tn)])
                 if found:
                     return found
@@ -400,7 +455,7 @@ def _localise(
 
     def take(bn: int, tn: int) -> None:
         ov = Overlay(i)
-        parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, ov, rb[bn].item.bags)
+        pairing_diff(rb[bn].item, rt[tn].item, i, ov)
         ov.commit()  # bind what is consistent; inconsistencies stay visible as changed paths
         pairs.append((bn, tn))
         left_b.discard(bn)
@@ -436,7 +491,7 @@ def _localise(
                         if tn not in left_t:
                             continue
                         trial = Overlay(i)
-                        if not parts_diff(rb[bn].item.parts, rt[tn].item.parts, i, trial, rb[bn].item.bags):
+                        if not pairing_diff(rb[bn].item, rt[tn].item, i, trial):
                             trial.commit()
                             pairs.append((bn, tn))
                             left_b.discard(bn)
@@ -518,6 +573,68 @@ def _interchangeable(ns: list[int], recs: list[Rec], colours: dict, side: str) -
 def _stable_order(ns: list[int], recs: list[Rec]) -> list[int]:
     """ns ordered by content, then by full value: the same order whatever order the items came in."""
     return sorted(ns, key=lambda n: (repr(recs[n].label), repr(recs[n].item.parts)))
+
+
+# ------------------------------------------------------------------ calibration's noise candidates
+
+def noise_candidates(runs: list[list[Any]], i: Identity) -> frozenset[str]:
+    """Paths (star form) whose values are not the same multiset in every run: per-run noise, perhaps.
+
+    runs holds, per identical run of one version, the values of one group's
+    items (records of a dataset, calls to an endpoint, a list's elements).
+    For each leaf path, the values it holds across the run's items are
+    counted, type for type; a path whose counts differ between two runs is a
+    candidate. Identifiers are left to the identity rules: a fresh id per run
+    is expected, and binding decides what it means. Ignored paths are left out.
+
+    Calibration pairs a group's items on everything but its candidates, then
+    measures what actually differs between the pairs, so a candidate becomes
+    noise only if it really differed. When values merely trade places between
+    items from run to run, the counts stay equal, nothing is a candidate, and
+    pairing is as it always was.
+    """
+    per_run: list[dict[str, Counter]] = []
+    for values in runs:
+        counts: dict[str, Counter] = {}
+        for value in values:
+            _count_leaves(value, "", i, counts)
+        per_run.append(counts)
+    if len(per_run) < 2:
+        return frozenset()
+    paths = set().union(*per_run)
+    empty: Counter = Counter()
+    return frozenset(
+        p for p in paths if any(run.get(p, empty) != per_run[0].get(p, empty) for run in per_run[1:])
+    )
+
+
+def _count_leaves(value: Any, path: str, i: Identity, counts: dict[str, Counter]) -> None:
+    if isinstance(value, dict) and value:
+        for key, child in value.items():
+            child_path = f"{path}.{key}" if path else str(key)
+            if not i.ignored(child_path):
+                _count_leaves(child, child_path, i, counts)
+        return
+    if isinstance(value, list) and value:
+        for child in value:
+            _count_leaves(child, f"{path}[*]", i, counts)
+        return
+    if not path or i.is_identifier(path, value):
+        return
+    leaf = i.leaf(value)
+    counts.setdefault(path, Counter())[(type(leaf).__name__, repr(leaf))] += 1
+
+
+def part_noise(paths: Iterable[str], parts: Iterable[str]) -> dict[str, frozenset[str]]:
+    """Noise paths written relative to the whole item ("body.nonce", "query.ts", "path[*]"), split per part."""
+    out: dict[str, set[str]] = {}
+    for p in paths:
+        for name in parts:
+            if p.startswith(name + "."):
+                out.setdefault(name, set()).add(p[len(name) + 1:])
+            elif p.startswith(name + "["):
+                out.setdefault(name, set()).add(p[len(name):])
+    return {name: frozenset(v) for name, v in out.items()}
 
 
 # ------------------------------------------------------------------ fixed identifiers

@@ -23,7 +23,10 @@ Instability is scoped as narrowly as it was measured:
   - Database, per dataset and per path. Each later run's delta is matched
     against run 1's with the same identity-aware matcher the comparison uses
     (observers/datastore.match_deltas), so record order and freshly generated
-    ids never make a field look unstable. A record is measured the way a
+    ids never make a field look unstable. Records pair without the paths whose
+    values are not the same multiset in every run (the pairing pre-pass,
+    matching.noise_candidates), so a per-run clock never keeps two copies of
+    one record apart; such a path is measured only where pairs differ at it. A record is measured the way a
     response body is: path by path, so one noisy field inside a JSON column
     marks that field and nothing beside it ("meta.touched_at", not "meta").
     The record lists whose order varies while their contents do not are found
@@ -51,7 +54,7 @@ from pydantic import BaseModel, Field
 from engine.manifest import NormalizeConfig
 from engine.bodies import calibrate, detect_unordered, leaf_paths
 from engine.identity import Identity, Noise, Overlay, diff_paths, kind_of, record_kinds, strictly_equal
-from engine.observers.datastore import DBDiff, dataset_bags, match_deltas
+from engine.observers.datastore import DBDiff, dataset_bags, match_deltas, record_noise_candidates
 from engine.observers.http import HttpObservation
 from engine.observers.proxy import OutboundCall, unstable_call_paths
 
@@ -104,6 +107,10 @@ class MeasuredInstability(BaseModel):
     # Set when a match gave up its bounded search while measuring: some fields
     # may have been labeled noise that isn't.
     matching_exhausted: bool = False
+    # Groups whose items calibration could not all pair between two runs of
+    # one version (unpaired on both sides): every path of those items was
+    # measured as unstable. "<version> <surface> <group>".
+    unpaired: set[str] = Field(default_factory=set)
 
     def http_paths(self, workflow: str, step_index: int) -> set[str]:
         return self.http.get(workflow, {}).get(step_index, set())
@@ -154,6 +161,7 @@ def measure_step(
     fixed: Iterable[str] = frozenset(),
     *,
     flags: dict[str, bool] | None = None,
+    unpaired: set[str] | None = None,
 ) -> tuple[Noise, set[str]]:
     """(unstable paths, unordered body lists) for one HTTP step, from repeated runs of one version.
 
@@ -163,7 +171,8 @@ def measure_step(
     and headers vary or they don't: "status", "headers.<name>". The unstable
     paths are a Noise carrying the kinds of value seen at each.
     """
-    body_unstable, unordered = calibrate([o.body for o in observations], config, fixed, flags=flags)
+    body_unstable, unordered = calibrate([o.body for o in observations], config, fixed, flags=flags,
+                                         unpaired=unpaired)
     kinds = {body_path(p): seen for v in body_unstable.versions for p, seen in v.items()}
     first = _envelope(observations[0])
     for later in observations[1:]:
@@ -195,12 +204,14 @@ def unordered_record_lists(
     """
     flags = {} if flags is None else flags
     declared = declared or {}
+    candidates = record_noise_candidates(deltas, Identity(config, fixed))
     found: dict[str, set[str]] = {}
     while True:
         before = sum(len(v) for v in found.values())
         for later in deltas[1:]:
             datasets = set(deltas[0].datasets) | set(later.datasets)
-            _, m = match_deltas(deltas[0], later, Identity(config, fixed), dataset_bags(datasets, found, declared))
+            _, m = match_deltas(deltas[0], later, Identity(config, fixed), dataset_bags(datasets, found, declared),
+                                candidates)
             flags["exhausted"] = flags.get("exhausted", False) or m.exhausted
             for b, t in m.pairs:
                 ds, kind, rec_b = b.payload
@@ -221,6 +232,7 @@ def unstable_paths(
     declared: Mapping[str, Iterable[str]] | None = None,
     *,
     flags: dict[str, bool] | None = None,
+    unpaired: set[str] | None = None,
 ) -> dict[str, Noise]:
     """Database calibration: match each later run to run 1, collect the record paths that differ.
 
@@ -229,14 +241,24 @@ def unstable_paths(
     dataset's paths come back as a Noise carrying the kinds of value this
     version showed at them where they differed; a record one run has and the
     other doesn't shows "absent" beside its values' kinds, at every leaf path.
-    flags["exhausted"] is set when a match gave up its bounded search.
+    flags["exhausted"] is set when a match gave up its bounded search;
+    unpaired collects the groups ("<dataset> <kind>") whose records could not
+    all be paired between two runs.
+
+    Records pair first without their noise candidates (the pairing
+    pre-pass, observers/datastore.record_noise_candidates): paths whose
+    values are not the same multiset in every run. A candidate is measured as
+    unstable only where paired records actually differ at it.
     """
     flags = {} if flags is None else flags
+    candidates = record_noise_candidates(deltas, Identity(config, fixed))
     result: dict[str, dict[str, set[str]]] = {}
     for later in deltas[1:]:
         bags = dataset_bags(set(deltas[0].datasets) | set(later.datasets), unordered, declared)
-        diff, m = match_deltas(deltas[0], later, Identity(config, fixed), bags)
+        diff, m = match_deltas(deltas[0], later, Identity(config, fixed), bags, candidates)
         flags["exhausted"] = flags.get("exhausted", False) or m.exhausted
+        if unpaired is not None:
+            unpaired.update(group.replace("\x00", " ") for group in m.unpaired)
         for ds, dd in diff.datasets.items():
             kinds = result.setdefault(ds, {})
             for rc in dd.modified:
@@ -312,7 +334,9 @@ class CalibrationSamples:
                         f"calibration: {label} step {workflow}[{step_index}] was observed in "
                         f"{len(runs)} of {self.runs} runs; every run must execute the same steps"
                     )
-                unstable, unordered = measure_step(runs, config, fixed, flags=flags)
+                lost: set[str] = set()
+                unstable, unordered = measure_step(runs, config, fixed, flags=flags, unpaired=lost)
+                measured.unpaired.update(f"{label} http {workflow}[{step_index}] {body_path(p)}" for p in lost)
                 if unstable:
                     measured.http.setdefault(workflow, {}).setdefault(step_index, set()).update(unstable)
                     measured.http_kinds.setdefault(workflow, {}).setdefault(step_index, PathKinds()).add(
@@ -327,20 +351,26 @@ class CalibrationSamples:
             unordered = unordered_record_lists(deltas, config, fixed, declared_lists, flags=flags)
             for dataset, lists in unordered.items():
                 measured.database_unordered.setdefault(dataset, set()).update(lists)
-            for dataset, paths in unstable_paths(deltas, config, fixed, unordered, declared_lists, flags=flags).items():
+            lost = set()
+            for dataset, paths in unstable_paths(
+                deltas, config, fixed, unordered, declared_lists, flags=flags, unpaired=lost
+            ).items():
                 measured.database.setdefault(dataset, set()).update(paths)
                 for kinds in paths.versions:
                     measured.database_kinds.setdefault(dataset, PathKinds()).add(label, kinds)
+            measured.unpaired.update(f"{label} database {group}" for group in lost)
 
         for label in ("base", "target"):
             runs = self._outbound[label]
             for service in sorted({name for run in runs for name in run}):
                 per_run = [run.get(service, []) for run in runs]
+                lost = set()
                 for group, paths in unstable_call_paths(
-                    per_run, config, service=service, fixed=fixed, flags=flags
+                    per_run, config, service=service, fixed=fixed, flags=flags, unpaired=lost
                 ).items():
                     measured.outbound.setdefault(group, set()).update(paths)
                     measured.outbound_kinds.setdefault(group, PathKinds()).add(label, paths.versions[0])
+                measured.unpaired.update(f"{label} outbound {group}" for group in lost)
 
         measured.matching_exhausted = flags["exhausted"]
         log.info(

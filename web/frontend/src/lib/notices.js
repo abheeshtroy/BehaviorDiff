@@ -36,6 +36,13 @@ export const NOTICE_TEXT = {
       "After the workflows ran, databases other than the observed one held data, so changes " +
       "there are not compared.",
   },
+  items_unpaired: {
+    title: "Some items could not all be paired",
+    text:
+      "Some records, outbound calls or list elements could not all be paired between the " +
+      "versions: a group was left with unpaired items on both sides. An item reported as added " +
+      "and another reported as removed there may be the same item, changed.",
+  },
 };
 
 /**

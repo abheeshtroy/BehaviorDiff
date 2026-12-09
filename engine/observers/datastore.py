@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 from engine.identity import _ABSENT, KINDS, ChangedPath, Identity, diff_paths, kind_of, kinds_at, strictly_equal
 from engine.manifest import NormalizeConfig
 from engine.bodies import literal_record_diff
-from engine.matching import Bags, Item, Match, has_list, changed_paths, match_items
+from engine.matching import Bags, Item, Match, has_list, changed_paths, match_items, noise_candidates
 
 log = structlog.get_logger(__name__)
 
@@ -97,6 +97,9 @@ class DBDiff(BaseModel):
     # Set by compare_deltas when matching gave up its bounded search: some of
     # these differences may not be real.
     matching_exhausted: bool = False
+    # Set by compare_deltas: "<dataset> <inserted|deleted|modified>" -> (base,
+    # target) counts of records left unpaired on both sides of that group.
+    unpaired: dict[str, tuple[int, int]] = Field(default_factory=dict)
 
 
 class DatastoreObserver(ABC):
@@ -200,8 +203,10 @@ class DatastoreObserver(ABC):
         fixed: Iterable[str] = frozenset(),
         unordered: Mapping[str, Iterable[str]] | None = None,
         declared: Mapping[str, Iterable[str]] | None = None,
+        noise: Mapping[str, Iterable[str]] | None = None,
     ) -> DBDiff:
-        return compare_deltas(base_delta, target_delta, config, fixed=fixed, unordered=unordered, declared=declared)
+        return compare_deltas(base_delta, target_delta, config, fixed=fixed, unordered=unordered, declared=declared,
+                              noise=noise)
 
 
 def _same_state(first: Snapshot, second: Snapshot) -> bool:
@@ -264,7 +269,12 @@ def dataset_bags(
     }
 
 
-def db_items(delta: DBDiff, key_fields: dict[str, list[str]], bags: Mapping[str, Bags] | None = None) -> list[Item]:
+def db_items(
+    delta: DBDiff,
+    key_fields: dict[str, list[str]],
+    bags: Mapping[str, Bags] | None = None,
+    noise: Mapping[str, Iterable[str]] | None = None,
+) -> list[Item]:
     """The database adapter: each record in a delta is one item for the matcher.
 
     Items group by dataset and kind (inserted, deleted, modified), so only like
@@ -276,12 +286,16 @@ def db_items(delta: DBDiff, key_fields: dict[str, list[str]], bags: Mapping[str,
     A record is compared the way a response body is: its dataset's bag lists
     (bags) match as multisets, and an ordered list whose contents only moved
     is one "<list>[order]" change.
+
+    noise: per item group (record_group), record-relative paths that are
+    per-run noise; records pair without them (matching.Item.noise).
     """
     items: list[Item] = []
     for ds in sorted(delta.datasets):
         kf = key_fields.get(ds, [])
         ds_bags = (bags or {}).get(ds) or Bags()
         for kind in KINDS:
+            group_noise = frozenset((noise or {}).get(record_group(ds, kind), ()))
             for rec in getattr(delta.datasets[ds], kind):
                 if kind == "modified":
                     items.append(Item(group=f"{ds}\x00{kind}",
@@ -289,29 +303,61 @@ def db_items(delta: DBDiff, key_fields: dict[str, list[str]], bags: Mapping[str,
                                       compared=["after"],
                                       keyvals=[(f, rec.key.get(f, _ABSENT)) for f in kf],
                                       key_paths=frozenset(f"{p}:{f}" for p in ("key", "before", "after") for f in kf),
-                                      payload=(ds, kind, rec), bags=ds_bags))
+                                      payload=(ds, kind, rec), bags=ds_bags,
+                                      noise=dict.fromkeys(("key", "before", "after"), group_noise) if group_noise else {}))
                 else:
                     items.append(Item(group=f"{ds}\x00{kind}", parts=[("record", rec)], compared=["record"],
                                       keyvals=[(f, rec.get(f, _ABSENT)) for f in kf],
                                       key_paths=frozenset(f"record:{f}" for f in kf),
-                                      payload=(ds, kind, rec), bags=ds_bags))
+                                      payload=(ds, kind, rec), bags=ds_bags,
+                                      noise={"record": group_noise} if group_noise else {}))
     return items
 
 
+def record_group(dataset: str, kind: str) -> str:
+    """The matcher group of a dataset's inserted, deleted or modified records."""
+    return f"{dataset}\x00{kind}"
+
+
+def dataset_noise(noise: Mapping[str, Iterable[str]] | None) -> dict[str, frozenset[str]]:
+    """Per-dataset noise paths (what calibration measured) as per-group noise for db_items."""
+    return {record_group(ds, kind): frozenset(paths) for ds, paths in (noise or {}).items() for kind in KINDS}
+
+
+def record_noise_candidates(deltas: list[DBDiff], i: Identity) -> dict[str, frozenset[str]]:
+    """Per record group, calibration's noise candidates over one version's runs (matching.noise_candidates).
+
+    A record stands for its values; a modified record for its after values.
+    """
+    groups = {(ds, kind) for d in deltas for ds in d.datasets for kind in KINDS}
+    out: dict[str, frozenset[str]] = {}
+    for ds, kind in sorted(groups):
+        runs = [
+            [rec.after if kind == "modified" else rec for rec in getattr(d.datasets.get(ds) or DatasetDiff(), kind)]
+            for d in deltas
+        ]
+        candidates = noise_candidates(runs, i)
+        if candidates:
+            out[record_group(ds, kind)] = candidates
+    return out
+
+
 def match_deltas(
-    base_delta: DBDiff, target_delta: DBDiff, identity: Identity, bags: Mapping[str, Bags] | None = None
+    base_delta: DBDiff, target_delta: DBDiff, identity: Identity, bags: Mapping[str, Bags] | None = None,
+    noise: Mapping[str, Iterable[str]] | None = None,
 ) -> tuple[DBDiff, Match]:
     """compare_deltas over an Identity the caller holds, also returning the raw Match.
 
     The Match says whether the two deltas are structurally different and
     whether the bounded search gave up anywhere; compare_deltas is the
     everyday entry point. bags: per dataset, the record lists matched as bags.
+    noise: per record group, paths records pair without (db_items).
     """
     datasets = sorted(set(base_delta.datasets) | set(target_delta.datasets))
     key_fields = {ds: (base_delta.key_fields.get(ds) or target_delta.key_fields.get(ds) or []) for ds in datasets}
     bags = dict(bags or {})
     i = identity
-    m = match_items(db_items(base_delta, key_fields, bags), db_items(target_delta, key_fields, bags), i)
+    m = match_items(db_items(base_delta, key_fields, bags, noise), db_items(target_delta, key_fields, bags, noise), i)
 
     def one_sided(before: dict[str, Any], after: dict[str, Any], ds: str) -> list[str]:
         """A record only one side modified: its own before and after, from one environment."""
@@ -371,6 +417,7 @@ def compare_deltas(
     fixed: Iterable[str] = frozenset(),
     unordered: Mapping[str, Iterable[str]] | None = None,
     declared: Mapping[str, Iterable[str]] | None = None,
+    noise: Mapping[str, Iterable[str]] | None = None,
 ) -> DBDiff:
     """Compare what changed in base's own database against what changed in target's own database.
 
@@ -396,6 +443,15 @@ def compare_deltas(
     inside one is named at "[*]". Any other list is ordered, and when only its
     order differs the one changed path is "<list>[order]".
 
+    noise names, per dataset, the record paths calibration measured as
+    unstable: records pair without them, so two records that differ only in
+    measured noise are the same record. Every path is still compared; the
+    comparator decides which differences that noise excuses.
+
+    A group whose matching ends with unpaired records on both sides is named
+    in DBDiff.unpaired: its inserted and deleted records may be one record
+    seen twice.
+
     Polarity reads from base to target:
       - a record only target inserted -> inserted; only base inserted -> deleted
       - deletes mirror this, since "only base deleted this record" means the
@@ -416,8 +472,10 @@ def compare_deltas(
         if not (base_key or target_key):
             raise DatastoreObserverError(f"dataset {dataset!r}: no key fields available to compare deltas")
     datasets = set(base_delta.datasets) | set(target_delta.datasets)
-    diff, m = match_deltas(base_delta, target_delta, Identity(config, fixed), dataset_bags(datasets, unordered, declared))
+    diff, m = match_deltas(base_delta, target_delta, Identity(config, fixed), dataset_bags(datasets, unordered, declared),
+                           dataset_noise(noise))
     diff.matching_exhausted = m.exhausted
+    diff.unpaired = {group.replace("\x00", " "): counts for group, counts in m.unpaired.items()}
     return diff
 
 

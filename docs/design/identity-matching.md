@@ -110,7 +110,17 @@ with:
 - a **group**: items only pair within their group (a dataset, an endpoint),
 - named **parts**, each compared with paths relative to the part, so manifest
   rules written for a row or a body still apply,
-- a **fixed key**, when the surface has one (a primary key).
+- a **fixed key**, when the surface has one (a primary key),
+- its group's **noise paths**, when calibration has them (see below).
+
+Items pair on their **stable fields**: a group's noise paths are left out of
+every pairing decision (fingerprints, the exact phase's item-by-item check,
+the leftover rule's copies) the way ignored paths are, while the ids under
+them still bind. What a pair then reports covers every path, noise included;
+the comparator excuses only measured paths, of measured kinds. So a per-run
+clock never keeps one note from pairing with the same note, and a clock that
+turns into a number is still reported. With calibration off there are no
+noise paths, and pairing is on every field.
 
 Matching runs in four steps:
 
@@ -171,6 +181,25 @@ list order alone never makes a field look like noise. It also decides which
 response lists and which record lists (per dataset) are unordered, and
 measures outbound calls.
 
+Matching needs to know which fields are noise, and calibration is what finds
+out, so calibration first makes a **pairing pre-pass**, per group (a
+dataset's inserted, deleted or modified records, an endpoint's calls, an
+unordered list's elements), over the runs of one version. For each leaf path
+(star form), it counts the values the group's items hold there in each run,
+type for type. A path whose counts differ between two runs is a *candidate*:
+every run stamps its own clock, so the multiset of clocks differs, while the
+multiset of note bodies does not. Identifier values are left to the identity
+rules. Items then pair without their candidates, and a candidate is measured
+as unstable only where paired items actually differ at it. Suppression is
+never wider than measured: the pre-pass changes which items pair, not what a
+pair is allowed to differ in.
+
+When values only trade places between items from run to run (two notes'
+clocks swapped), every path's multiset is the same, nothing is a candidate,
+and pairing works as it did before the pre-pass. Calibration may then fail to
+pair the items and measure every path they hold; it says so with the
+`items_unpaired` notice.
+
 Database calibration is per path, not per column. Each changed path is
 recorded as the comparison names it: `meta.touched_at`, `meta.tags[*]` for an
 element of an unordered list, `meta.lines[0].at` for an element of an ordered
@@ -199,10 +228,14 @@ HTTP status, headers and bodies, database record paths, and outbound calls.
   one-to-one mapping between generated IDs under which every item is identical,
   which is exactly what "same behavior" means. A real difference always leaves
   an unpaired item or a changed path.
-- **No false findings when behavior is the same,** whenever matching completes.
-  The exact phase's search is bounded. On huge, highly symmetric structures that
-  aren't trees it can give up, and then the run shows a notice instead of
-  presenting those findings as fact.
+- **No false findings when behavior is the same,** whenever matching completes
+  and no group ends with unpaired items on both sides. The exact phase's search
+  is bounded. On huge, highly symmetric structures that aren't trees it can give
+  up, and then the run shows a notice instead of presenting those findings as
+  fact. A group left with unpaired items on both sides (in the comparison, or
+  between calibration runs) may hold one item seen twice, reported as one added
+  and one removed; the run then carries `items_unpaired`, naming the group and
+  the counts on each side.
 
 ## Limits
 
@@ -218,6 +251,9 @@ These come from information the engine doesn't have, not from shortcuts.
   `database.unordered_lists` (records).
 - When several identical new items exist and one of them changed, which one
   changed is unknowable. The finding describes it by its content.
+- Noise is learned from repeated runs of one version. A field whose values
+  only trade places between items from run to run is not a pairing candidate;
+  see Calibration.
 
 ## Not covered yet
 
@@ -227,6 +263,10 @@ These come from information the engine doesn't have, not from shortcuts.
 - Header values that contain IDs. Headers still rely on rules and calibration.
 - Unordered lists nested inside items that are themselves matched as a bag
   compare in order.
+- `items_unpaired` is raised for database records, outbound calls and the
+  unordered lists of response bodies. An unordered list inside a database
+  record, whose elements end unpaired on both sides, is reported as elements
+  added and removed without the notice.
 
 ## Where it lives
 
@@ -248,7 +288,10 @@ when a match gave up its bounded search. Notices about the database surface
 name what they concern in `ComparisonResult.notice_subjects`:
 `dataset_never_seen` (an `observe_datasets` entry neither version ever had),
 `unobserved_collection` (views and time-series collections) and
-`unobserved_database_written` (another database the app wrote to).
+`unobserved_database_written` (another database the app wrote to), and
+`items_unpaired` names each group left with unpaired items on both sides,
+with its counts (`database notes inserted (base 3, target 3)`), or the
+calibration version and group where it happened between runs.
 
 ## How this is tested
 
@@ -262,6 +305,10 @@ name what they concern in `ComparisonResult.notice_subjects`:
   binding, type strictness, fingerprints, parents-first ordering) and assert the
   engine then gets a specific case wrong, so every mechanism stays load-bearing.
 - Regression tests for R1 to R10 (`tests/regressions/test_identity_regressions.py`).
+- Noise-aware pairing (`tests/identity/test_noise_aware_pairing.py`): per-run
+  clocks on records, outbound calls and response list elements, a duplicated
+  item with its own clock, values traded between items, a kind change at a
+  noisy path, and sabotage of the pre-pass and of stable-field pairing.
 
 The suites live in `tests/identity/`. Property tests run 200 examples each by
 default; `HYPOTHESIS_PROFILE=thorough` runs 1500.
