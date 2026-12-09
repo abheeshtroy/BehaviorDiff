@@ -272,6 +272,7 @@ class Orchestrator:
             image=self._database_image or adapter.default_image,  # never None with a database
             register_container=self._containers.append,
             register_volume=self._volumes.append,
+            database_name=self.manifest.database.name,
         )
         self._db_instances[label] = adapter.provision(ctx, label)
 

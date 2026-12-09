@@ -1,0 +1,37 @@
+# Benchmark regression 44: GET shows the wrong product on an order's first line.
+#
+# The stored order is right; the response's items[0].product_id is SHOE-42's
+# id. Both are seeded ObjectIds, so their hex strings are fixed identifiers,
+# compared exactly: one http body_change, and no database finding.
+app:
+  name: orders-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: mongodb
+  seed: seed.json
+  # No observe_datasets: every collection is discovered, including orders and
+  # order_events, which the app creates on its first write.
+
+compare:
+  base_ref: main
+  target_ref: bug/get-order-wrong-product
+  repo: ../.demo-repo-mongo  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: place-an-order
+    steps:
+      - method: POST
+        path: /api/orders
+        body: {"items": [{"sku": "MUG-BLACK", "qty": 1}, {"sku": "HAT-RED", "qty": 2}], "tags": ["gift", "fragile", "express", "priority"]}
+        capture: {"order_id": "$.order_id"}
+      - method: GET
+        path: /api/orders/{order_id}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "headers.date"      # response clock, not behaviour

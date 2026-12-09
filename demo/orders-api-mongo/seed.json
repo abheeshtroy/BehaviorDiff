@@ -1,0 +1,12 @@
+{
+  "collections": {
+    "products": {
+      "documents": [
+        {"_id": {"$oid": "64b000000000000000000001"}, "sku": "MUG-BLACK", "name": "Mug, black", "price": 1200, "stock": 40},
+        {"_id": {"$oid": "64b000000000000000000002"}, "sku": "SHOE-42", "name": "Shoe, size 42", "price": 4500, "stock": 25},
+        {"sku": "HAT-RED", "name": "Hat, red", "price": 2000, "stock": 30}
+      ],
+      "indexes": [{"keys": [["sku", 1]], "unique": true}]
+    }
+  }
+}

@@ -22,6 +22,16 @@ def test_notices_are_printed_in_plain_language(capsys: pytest.CaptureFixture[str
     assert "may not be real differences" in out
 
 
+def test_a_notice_about_named_things_prints_their_names(capsys: pytest.CaptureFixture[str]) -> None:
+    _print_human(
+        _result(notices=["unobserved_database_written"], notice_subjects={"unobserved_database_written": ["shop"]})
+    )
+
+    out = capsys.readouterr().out
+    assert "the app wrote somewhere this run does not observe" in out
+    assert "(shop)" in out
+
+
 def test_a_run_without_notices_prints_none(capsys: pytest.CaptureFixture[str]) -> None:
     finding = Finding(category="http", summary="GET /x: body changed: total", severity="changed")
     _print_human(_result(findings=[finding]))

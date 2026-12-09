@@ -1,8 +1,10 @@
 """Identifiers and type-strict comparison.
 
-A value is an *identifier* when it looks like a UUID or sits at a path the
+A value is an *identifier* when it looks like a UUID, sits at a path the
 manifest lists in uuid_fields (which is how identifiers that don't look like
-UUIDs, such as "ord_8f3k2", are declared). An identifier is either:
+UUIDs, such as "ord_8f3k2", are declared), has the run's adapter's identifier
+shape (DatastoreAdapter.identifier_pattern; none by default), or is a value
+kind a datastore observer registered as an identifier. An identifier is either:
 
   fixed      known to be the same in both environments (in the shared seed,
              repeated in every run of a version, or held by both sides).
@@ -10,7 +12,11 @@ UUIDs, such as "ord_8f3k2", are declared). An identifier is either:
   generated  created fresh by a run. Base value X may stand for target value Y
              only if that pairing is one-to-one everywhere it is used.
 
-Leaf values compare type-strictly: True is not 1, 2 is not 2.0.
+Leaf values compare type-strictly: True is not 1, 2 is not 2.0. A datastore
+observer may register value kinds of its own (register_value_kind): a typed
+database identifier is never the same value as the plain string it prints as,
+and an identifier whose kind changes is a change even when the two map
+one-to-one.
 
 Every changed path remembers the kind of value each side held there
 (ChangedPath). Calibration only excuses differences of the kind it observed
@@ -25,7 +31,8 @@ service). See docs/design/identity-matching.md.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable
 
 from engine.manifest import NormalizeConfig
 from engine.normalizer import _decimal_places, _matches_any
@@ -38,17 +45,71 @@ KINDS = ("inserted", "deleted", "modified")
 # ------------------------------------------------------------------ value kinds
 
 
+@dataclass(frozen=True)
+class ValueKind:
+    """A kind of value a datastore observer reads that the builtin kinds don't name.
+
+    cls is the Python type the observer converts that database type to (often
+    a subclass of int or str, so it compares and serializes like one); kind is
+    its name in changed paths and calibration. tagged gives the value's form in
+    a saved run, where a subclass of int or str would otherwise read exactly
+    like the builtin it extends. identifier says every value of the kind is an
+    identifier, wherever it sits.
+    """
+
+    cls: type
+    kind: str
+    tagged: Callable[[Any], Any]
+    identifier: bool = False
+
+
+_VALUE_KINDS: dict[type, ValueKind] = {}
+
+
+def register_value_kind(value_kind: ValueKind) -> None:
+    """Make kind_of, tagged_value and is_identifier know one observer type. Idempotent."""
+    _VALUE_KINDS[value_kind.cls] = value_kind
+
+
+def _registered(value: Any) -> ValueKind | None:
+    if not _VALUE_KINDS:
+        return None
+    found = _VALUE_KINDS.get(type(value))
+    if found is not None:
+        return found
+    return next((vk for cls, vk in _VALUE_KINDS.items() if isinstance(value, cls)), None)
+
+
+def tagged_value(value: Any) -> Any:
+    """value with every registered kind replaced by its tagged form, for a saved run.
+
+    Anything else is returned as it is, so evidence from a datastore that
+    registers nothing saves exactly as before.
+    """
+    if isinstance(value, dict):
+        return {key: tagged_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [tagged_value(item) for item in value]
+    registered = _registered(value)
+    return registered.tagged(value) if registered is not None else value
+
+
 def kind_of(value: Any) -> str:
     """The kind of a value: absent, null, bool, int, float, string, array or object.
 
-    "absent" is a missing key or a missing list element. A value of any other
-    type (a database driver's Decimal or datetime) is its type's name, so
-    kinds stay as type-strict as the comparison.
+    "absent" is a missing key or a missing list element. A kind a datastore
+    observer registered (register_value_kind) is checked before the builtin
+    ones it may extend. A value of any other type (a database driver's Decimal
+    or datetime) is its type's name, so kinds stay as type-strict as the
+    comparison.
     """
     if value is _ABSENT:
         return "absent"
     if value is None:
         return "null"
+    registered = _registered(value)
+    if registered is not None:
+        return registered.kind
     if isinstance(value, bool):
         return "bool"
     if isinstance(value, int):
@@ -168,9 +229,16 @@ class Identity:
         self.exhausted = False
 
     def is_identifier(self, path: str, value: Any) -> bool:
-        return isinstance(value, str) and (
-            bool(UUID_RE.match(value)) or _matches_any(path, self.config.uuid_fields)
-        )
+        registered = _registered(value)
+        if registered is not None and registered.identifier:
+            return True
+        if not isinstance(value, str):
+            return False
+        if UUID_RE.match(value) or _matches_any(path, self.config.uuid_fields):
+            return True
+        # The run's adapter's identifier shape, if it has one (NormalizeConfig.identifier_pattern).
+        pattern = self.config.identifier_pattern
+        return pattern is not None and bool(pattern.match(value))
 
     def is_generated(self, path: str, value: Any) -> bool:
         return self.is_identifier(path, value) and value not in self.fixed
@@ -213,6 +281,16 @@ class Overlay:
             self.i.b2t[x], self.i.t2b[y] = y, x
             label = len(self.i.label_b)
             self.i.label_b[x], self.i.label_t[y] = label, label
+
+
+def bind_ids(ov: Overlay, b: str, t: str) -> bool:
+    """Bind generated id b to t; True when that keeps one-to-one and both are the same kind of id.
+
+    The binding is made whatever the kinds, so later references pair the same
+    way; a typed database id paired with a plain string is still a change.
+    """
+    bound = ov.bind(b, t)
+    return bound and kind_of(b) == kind_of(t)
 
 
 def same_value(a: Any, b: Any) -> bool:
@@ -268,7 +346,7 @@ def _walk(b: Any, t: Any, path: str, i: Identity, ov: Overlay | None, out: list[
     if ov is not None:
         gb, gt = i.is_generated(path, b), i.is_generated(path, t)
         if gb and gt:
-            if not ov.bind(b, t):
+            if not bind_ids(ov, b, t):
                 out.append(changed(path, b, t))
             return
         if gb or gt:

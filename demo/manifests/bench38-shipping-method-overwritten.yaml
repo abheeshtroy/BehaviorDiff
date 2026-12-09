@@ -1,0 +1,39 @@
+# Benchmark regression 38: every order is quoted express shipping.
+#
+# The order document's shipping.method is "express" instead of "standard".
+# Nothing in the responses shows it; the orders collection (created by the
+# app's first write, so found by discovery after the workflow) is the only
+# trace. Beside it, shipping.quoted_at is a clock no rule covers: calibration
+# measures it as noise, and must not excuse its sibling.
+app:
+  name: orders-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: mongodb
+  seed: seed.json
+  # No observe_datasets: every collection is discovered, including orders and
+  # order_events, which the app creates on its first write.
+
+compare:
+  base_ref: main
+  target_ref: bug/shipping-method-overwritten
+  repo: ../.demo-repo-mongo  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: place-an-order
+    steps:
+      - method: POST
+        path: /api/orders
+        body: {"items": [{"sku": "MUG-BLACK", "qty": 1}, {"sku": "HAT-RED", "qty": 2}], "tags": ["gift", "fragile", "express", "priority"]}
+        capture: {"order_id": "$.order_id"}
+      - method: GET
+        path: /api/orders/{order_id}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "headers.date"      # response clock, not behaviour

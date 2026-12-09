@@ -1,0 +1,34 @@
+# Benchmark regression 40: renaming a product rewrites its price as a double.
+#
+# The PATCH replaces the whole document and writes price as float(price):
+# 1200 becomes 1200.0, the same number of another BSON type. One
+# record_modified on products, at price (int -> double).
+app:
+  name: orders-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: mongodb
+  seed: seed.json
+  # No observe_datasets: every collection is discovered, including orders and
+  # order_events, which the app creates on its first write.
+
+compare:
+  base_ref: main
+  target_ref: bug/name-update-rewrites-price-as-double
+  repo: ../.demo-repo-mongo  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: rename-a-product
+    steps:
+      - method: PATCH
+        path: /api/products/MUG-BLACK
+        body: {"name": "Mug, matte black"}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "headers.date"      # response clock, not behaviour

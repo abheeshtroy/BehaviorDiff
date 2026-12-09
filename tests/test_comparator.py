@@ -718,6 +718,24 @@ def test_matching_that_gave_up_anywhere_is_inconclusive() -> None:
                     instability=MeasuredInstability(runs=3, matching_exhausted=True)) == ["matching_inconclusive"]
 
 
+def test_notices_the_run_raised_follow_the_comparison_s_own_with_the_names_they_concern() -> None:
+    result = compare(
+        http_diffs=[], normalize_config=_config(), **_metadata_kwargs(), database_diff=None, outbound_diff=None,
+        run_notices={"unobserved_database_written": ["shop", "audit", "shop"], "dataset_never_seen": ["ordres"]},
+    )
+    assert result.notices == ["identity_unclassified", "dataset_never_seen", "unobserved_database_written"]
+    assert result.notice_subjects == {"dataset_never_seen": ["ordres"], "unobserved_database_written": ["audit", "shop"]}
+    saved = result.model_dump(mode="json")
+    assert saved["notice_subjects"]["unobserved_database_written"] == ["audit", "shop"]
+
+
+def test_every_notice_code_has_words_for_a_reader() -> None:
+    from engine import comparator
+
+    codes = {value for name, value in vars(comparator).items() if name.startswith("NOTICE_") and isinstance(value, str)}
+    assert codes <= set(comparator.NOTICE_MESSAGES)
+
+
 def test_compare_deltas_reports_a_match_that_gave_up(monkeypatch: Any) -> None:
     from engine.observers import datastore
 

@@ -41,8 +41,12 @@ def start_server_container(
     version_label: str,
     environment: dict[str, str],
     container_port: int,
+    command: list[str] | None = None,
 ) -> ServerInstance:
-    """Start the database server dedicated to one version, without waiting for it."""
+    """Start the database server dedicated to one version, without waiting for it.
+
+    command, when given, replaces the image's default command.
+    """
     name = f"behaviordiff-{ctx.run_id}-{type_name}-{version_label}"
     log.info("starting database", type=type_name, label=version_label, name=name)
     try:
@@ -55,6 +59,7 @@ def start_server_container(
             # Loopback only, on an OS-assigned port.
             ports={f"{container_port}/tcp": (LOOPBACK,)},
             labels=ctx.labels,
+            **({"command": command} if command is not None else {}),
         )
     except (APIError, ImageNotFound, DockerException) as exc:
         raise OrchestratorError(f"failed to start {version_label} {type_name} container: {exc}") from exc

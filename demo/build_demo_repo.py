@@ -19,7 +19,10 @@ demo/.demo-build/<branch> (plain trees, for docker-compose's build contexts).
 It also writes demo/.demo-repo-mysql the same way from demo/stock-api-mysql:
 a second, deliberately tiny app backed by MySQL rather than Postgres, so the
 benchmark has a case on the other datastore. Its scenarios are MYSQL_SCENARIOS.
-All three outputs are gitignored.
+
+And demo/.demo-repo-mongo from demo/orders-api-mongo, a MongoDB-backed orders
+app, for the benchmark's document-store cases. Its scenarios are
+MONGO_SCENARIOS. All four outputs are gitignored.
 """
 
 from __future__ import annotations
@@ -41,6 +44,8 @@ DEFAULT_REPO_DIR = DEMO_DIR / ".demo-repo"
 DEFAULT_BUILD_DIR = DEMO_DIR / ".demo-build"
 MYSQL_APP_DIR = DEMO_DIR / "stock-api-mysql"
 DEFAULT_MYSQL_REPO_DIR = DEMO_DIR / ".demo-repo-mysql"
+MONGO_APP_DIR = DEMO_DIR / "orders-api-mongo"
+DEFAULT_MONGO_REPO_DIR = DEMO_DIR / ".demo-repo-mongo"
 
 BASE_BRANCH = "main"
 
@@ -420,6 +425,71 @@ MYSQL_SCENARIOS = (
 )
 
 
+# The MongoDB app's scenarios, benchmark cases 38-48. Overlays are prefixed mongo-.
+MONGO_SCENARIOS = (
+    Scenario(
+        branch="bug/shipping-method-overwritten",
+        overlay="mongo-bug-shipping-method-overwritten",
+        subject="orders: ship express by default",
+        body="The courier contract now covers express at the standard rate, so quote it for every order.",
+    ),
+    Scenario(
+        branch="bug/line-wrong-product-id",
+        overlay="mongo-bug-line-wrong-product-id",
+        subject="orders: take each line's product id from the id cache",
+        body="Saves carrying the product lookup's whole document into the line.",
+    ),
+    Scenario(
+        branch="bug/name-update-rewrites-price-as-double",
+        overlay="mongo-bug-name-update-rewrites-price-as-double",
+        subject="products: rename by replacing the whole document",
+        body="Write the product back whole so every field passes through the same normalization.",
+    ),
+    Scenario(
+        branch="bug/stock-inc-as-int64",
+        overlay="mongo-bug-stock-inc-as-int64",
+        subject="orders: decrement stock with a 64-bit increment",
+        body="Avoid overflow when a bulk restock pushes stock past the 32-bit range.",
+    ),
+    Scenario(
+        branch="bug/events-collection-typo",
+        overlay="mongo-bug-events-collection-typo",
+        subject="events: tidy up record_event",
+        body="No behaviour change intended.",
+    ),
+    Scenario(
+        branch="bug/order-id-as-string",
+        overlay="mongo-bug-order-id-as-string",
+        subject="orders: store the order id as a string",
+        body="Clients and logs then see the same value the database holds.",
+    ),
+    Scenario(
+        branch="bug/get-order-wrong-product",
+        overlay="mongo-bug-get-order-wrong-product",
+        subject="orders: show the featured product on an order's first line",
+        body="Merchandising wants the featured product surfaced wherever an order is shown.",
+    ),
+    Scenario(
+        branch="noop/order-doc-field-order",
+        overlay="mongo-noop-order-doc-field-order",
+        subject="orders: group the order document's fields by purpose",
+        body="Status first, then shipping, tags and lines. No behaviour change.",
+    ),
+    Scenario(
+        branch="noop/tags-sorted",
+        overlay="mongo-noop-tags-sorted",
+        subject="orders: store tags sorted",
+        body="Each tag still appears once; only the stored order becomes stable.",
+    ),
+    Scenario(
+        branch="noop/events-insert-many",
+        overlay="mongo-noop-events-insert-many",
+        subject="events: write events with insert_many",
+        body="So a batch of events can be written the same way later. No behaviour change.",
+    ),
+)
+
+
 class DemoRepoError(Exception):
     """Raised when the demo repository cannot be built."""
 
@@ -431,11 +501,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mysql-repo-dir", type=Path, default=DEFAULT_MYSQL_REPO_DIR, help="where to write the MySQL app's repository"
     )
+    parser.add_argument(
+        "--mongo-repo-dir", type=Path, default=DEFAULT_MONGO_REPO_DIR, help="where to write the MongoDB app's repository"
+    )
     args = parser.parse_args(argv)
 
     try:
         build(args.repo_dir, args.build_dir)
         build_mysql(args.mysql_repo_dir)
+        build_mongo(args.mongo_repo_dir)
     except DemoRepoError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -447,6 +521,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nBuilt {_display(args.mysql_repo_dir)} with {len(MYSQL_SCENARIOS) + 1} refs:")
     print(f"  {BASE_BRANCH}")
     for scenario in MYSQL_SCENARIOS:
+        print(f"  {scenario.branch}")
+    print(f"\nBuilt {_display(args.mongo_repo_dir)} with {len(MONGO_SCENARIOS) + 1} refs:")
+    print(f"  {BASE_BRANCH}")
+    for scenario in MONGO_SCENARIOS:
         print(f"  {scenario.branch}")
     print("\nThe scenario manifests in demo/manifests/ point at it. Run one with:")
     print("  python cli.py demo/manifests/scenario1-checkout-validation.yaml")
@@ -474,6 +552,11 @@ def build_mysql(repo_dir: Path) -> None:
     No docker-compose trees: the MySQL scenario only runs through the engine.
     """
     _build_repo(MYSQL_APP_DIR, MYSQL_SCENARIOS, repo_dir)
+
+
+def build_mongo(repo_dir: Path) -> None:
+    """Create the MongoDB app's repository, replacing any existing one. Engine-only, like the MySQL app."""
+    _build_repo(MONGO_APP_DIR, MONGO_SCENARIOS, repo_dir)
 
 
 def _build_repo(app_dir: Path, scenarios: tuple[Scenario, ...], repo_dir: Path) -> None:

@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/daa9bcf0-c1a5-44b2-9287-6eba7ca1141c
 
 You point BehaviorDiff at two running versions of the same app (base and target), give it a manifest describing what to test and what to observe, and it tells you exactly what's different — with raw evidence, not assertions.
 
-The observation surface is configured, not assumed. You choose which HTTP routes to exercise, which database datasets (tables, for Postgres and MySQL) to snapshot, and which outbound services to mock. Noise (timestamps, generated IDs, record ordering) is suppressed by measurement and by identity-aware matching, not by rules alone.
+The observation surface is configured, not assumed. You choose which HTTP routes to exercise, which database datasets (tables for Postgres and MySQL, collections for MongoDB) to snapshot, and which outbound services to mock. Noise (timestamps, generated IDs, record ordering) is suppressed by measurement and by identity-aware matching, not by rules alone.
 
 It runs from the CLI or from a web dashboard, which triggers runs, streams their progress live, and keeps every run around to look at afterwards.
 
@@ -35,7 +35,7 @@ Manifest parser (engine/manifest.py)
     ▼
 Orchestrator (engine/orchestrator.py)
     │  Docker lifecycle: build images, start containers,
-    │  separate database (Postgres or MySQL) per version, wait for healthchecks;
+    │  separate database (Postgres, MySQL or MongoDB) per version, wait for healthchecks;
     │  reset both versions to their seeded state between calibration runs
     ▼
 Calibration (engine/calibration.py)
@@ -95,7 +95,7 @@ run a comparison, you need a manifest, two reachable Git refs for the app, and
 at least one workflow made of ordered HTTP request steps. Docker must be
 installed, running, and allowed to build images and start containers.
 
-Database observation (Postgres or MySQL) and outbound-service mocking are
+Database observation (Postgres, MySQL or MongoDB) and outbound-service mocking are
 optional manifest features. An `ANTHROPIC_API_KEY` is only needed for `--init` and other
 AI-assisted features; deterministic comparisons do not require it.
 
@@ -280,14 +280,14 @@ workflows:
 directory relative to the manifest (default `.`); `compare.base_ref` and
 `compare.target_ref` are Git refs. Each workflow has ordered HTTP steps, with
 optional JSON bodies and captures. Optional `database` config observes
-Postgres or MySQL tables (`database.type: postgres | mysql`), `outbound` config mocks external HTTP services, and
+Postgres or MySQL tables or MongoDB collections (`database.type: postgres | mysql | mongodb`), `outbound` config mocks external HTTP services, and
 `normalize` controls noise suppression. Unknown keys are rejected.
 The engine describes database state in family-neutral terms, so the same
-manifest and API fit SQL and, later, document or key-value stores: a
+manifest and API fit SQL and document stores alike: a
 **dataset** is a named group of items (a table), a **record** is one item (a
 row), and its **key fields** identify it (the primary key columns). The
 dashboard shows each engine's native words — table and row for Postgres and
-MySQL — while the manifest, the API and the CLI output use the neutral ones.
+MySQL, collection and document for MongoDB — while the manifest, the API and the CLI output use the neutral ones.
 `database.observe_datasets` is optional: omit it (or leave it empty) and every
 user table in the connected database/schema is observed — base tables only, no
 views, nothing from the system catalogs, each version discovering its own. A
@@ -379,18 +379,19 @@ for the warehouse with `env_var: WAREHOUSE_URL`. The three scenario
 manifests leave `PAYMENT_URL` unset, so they use the in-process stub and rely on
 `payment_calls`.
 
-### Datastores: Postgres and MySQL
+### Datastores: Postgres, MySQL and MongoDB
 
 The database surface is engine-neutral. Findings on it have category
 `database`, and each one records the engine it came from in `database_type`
-(`postgres` or `mysql`), which is what the dashboard and report badge it with.
+(`postgres`, `mysql` or `mongodb`), which is what the dashboard and report badge it with.
 Set `database.type` in the manifest. Each type is one datastore adapter
 (`engine/datastores/`), which starts one database per version from its default
-image (`postgres:16-alpine` or `mysql:8.4`) or from `database.image` if the
+image (`postgres:16-alpine`, `mysql:8.4` or `mongo:8.0`) or from `database.image` if the
 manifest sets one, seeds it from `database.seed`, and publishes its port on
 127.0.0.1 only. The image a run used is recorded in its metadata
 (`database_image`) and shown in the report beside the engine's name. The app gets `DATABASE_URL` plus the
-engine's usual variables (`PG*` for Postgres, `MYSQL_*` for MySQL). A MySQL
+engine's usual variables (`PG*` for Postgres, `MYSQL_*` for MySQL, `MONGODB_URI`
+and friends for MongoDB). A MySQL
 seed file runs as one multi-statement query, so client-side commands such as
 `DELIMITER` are not supported.
 
@@ -400,6 +401,7 @@ Images each adapter is tested with, by the benchmark:
 |---|---|
 | `postgres` | `postgres:16-alpine` (default), `postgres:13-alpine` (case 34) |
 | `mysql` | `mysql:8.4` (default), `mariadb:11.4` (case 33) |
+| `mongodb` | `mongo:8.0` (default), `mongo:7.0` (case 48) |
 
 Other images of the same database may work, but are untested. Postgres older
 than 13 is refused before any workflow runs, since resetting a database between
@@ -414,8 +416,84 @@ with benchmark case 18 (`bench18-mysql-skip-stock-decrement`), where an order
 stops reserving its stock and only the MySQL row diff shows it, and case 33,
 the same scenario on MariaDB 11.4. It has not been validated against
 real-world MySQL applications, large schemas, or other MySQL or MariaDB
-versions. The other thirty-five of the thirty-seven benchmark cases run on
-Postgres, one of them (case 34) on Postgres 13.
+versions. Of the forty-eight benchmark cases, thirty-five run on Postgres, one
+of them (case 34) on Postgres 13, and eleven on MongoDB (below).
+
+#### MongoDB
+
+`database.type: mongodb` runs one `mongod` per version as a **single-node
+replica set** (`mongod --replSet rs0 --bind_ip_all`), initiated once per
+container with the container as its one member. A replica set because
+transactions and change streams need one: a standalone server rejects a
+transaction ("Transaction numbers are only allowed on a replica set member"),
+so an app using `with_transaction` would fail under the engine and work in
+production. Every connection string carries `directConnection=true` (the app
+gets `mongodb://<container>:27017/<db>?directConnection=true`, the engine
+`mongodb://127.0.0.1:<port>/<db>?directConnection=true`), so no driver tries
+to discover other members. The app gets the URI as `DATABASE_URL`,
+`MONGODB_URI`, `MONGODB_URL`, `MONGO_URL` and `MONGO_URI`, and the database
+name as `MONGODB_DB` and `MONGO_DB`.
+
+**No authentication.** With a replica set, authentication also requires a
+keyFile shared by its members, and the credentials would be public anyway
+(they would sit in the engine's source). The port is published on 127.0.0.1
+only, like every adapter's.
+
+**`database.name`** (default `behaviordiff`) names the database the app and
+the engine use. Only MongoDB accepts another name; Postgres and MySQL refuse
+any but the default with a clear error.
+
+**Seed format.** `database.seed` is a JSON file in MongoDB Extended JSON
+(parsed with `bson.json_util`, so `{"$oid": ...}`, `{"$date": ...}`,
+`{"$numberLong": ...}` work):
+
+```json
+{"collections": {
+  "products": {
+    "documents": [{"_id": {"$oid": "64b000000000000000000001"}, "sku": "MUG-BLACK", "price": 1200},
+                  {"sku": "HAT-RED", "price": 2000}],
+    "indexes": [{"keys": [["sku", 1]], "unique": true}]
+  }
+}}
+```
+
+Each collection, in file order, is created (even with no documents), given
+its indexes (any other key in an index entry is passed to `create_index`),
+and has its documents inserted in order. A document without an `_id` gets
+one from the engine, never the server: an ObjectId whose timestamp is
+2020-01-01T00:00Z, whose middle five bytes are fixed, and whose counter is the
+document's position in the whole file (from 0). Both versions and every
+reseed get the same ids, so they are fixed ids, compared exactly; and they
+increase in file order like real inserts. Errors name the collection and the
+document's position.
+
+**Reset** between calibration runs drops every database except MongoDB's own
+(`admin`, `local`, `config`), not only `<db>`: an app that wrote elsewhere
+must not carry that state into the next run. The replica set configuration
+(in `local`) stays.
+
+**What is observed.** Every collection is a dataset keyed by `_id`; a
+collection that doesn't exist reads as empty. Omit `observe_datasets` and the
+collections are listed before the workflows and again after them, so the ones
+the app creates on its first write are observed too, against an empty
+before. Views and time-series collections are not observed; each is named in
+an `unobserved_collection` notice. A database other than `<db>` that holds
+data after the workflows is named in an `unobserved_database_written` notice.
+An `observe_datasets` entry neither version ever had raises
+`dataset_never_seen` (a typo would otherwise observe an empty collection in
+silence). Values are read type for type: an ObjectId, an Int64, a Decimal128
+and a UUID each keep their own kind, so a value whose type alone changes (an
+ObjectId stored as its hex string, an int32 promoted to an int64, an int
+rewritten as a double) is a finding, and its saved evidence shows both kinds
+(`{"$oid": ...}` beside the plain string). In a MongoDB run, a plain string of
+24 lowercase hex digits (an ObjectId in a response or an outbound body) is an
+identifier; see [docs/design/identity-matching.md](docs/design/identity-matching.md).
+
+How far it goes: `demo/orders-api-mongo` and benchmark cases 38-48 (eight
+regressions and three controls, case 48 on `mongo:7.0`), plus unit tests. It
+has not been validated against sharded clusters, `mongodb+srv` deployments in
+attach mode, or large collections (every document of every observed
+collection is read on each snapshot).
 
 Adding a datastore is a new adapter and one registry line; see "Adding a
 datastore" in [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -495,7 +573,7 @@ manifest is one of the demo ones, and otherwise just doesn't draw those views.
 
 ## Key design decisions
 
-**Manifest-driven.** The engine knows nothing about any specific app. Everything comes from the manifest — start command, healthcheck, database seed, datasets to observe, outbound services, workflows. Anything in Docker that speaks HTTP and uses Postgres or MySQL works.
+**Manifest-driven.** The engine knows nothing about any specific app. Everything comes from the manifest — start command, healthcheck, database seed, datasets to observe, outbound services, workflows. Anything in Docker that speaks HTTP and uses Postgres, MySQL or MongoDB works.
 
 **Separate database per version.** Each version gets its own database instance, seeded identically. The engine compares mutation deltas (what each version changed) rather than raw state, so writes from one version never pollute the other's observations.
 
@@ -609,7 +687,7 @@ packaging, and CI validation are complete.
 
 Current status and planned improvements:
 
-- [x] Pluggable datastores, one adapter each: Postgres and MySQL (MySQL proven on one demo scenario, also on MariaDB; see [Datastores](#datastores-postgres-and-mysql))
+- [x] Pluggable datastores, one adapter each: Postgres, MySQL and MongoDB (MySQL proven on one demo scenario, also on MariaDB; MongoDB on eleven benchmark cases, also on MongoDB 7; see [Datastores](#datastores-postgres-mysql-and-mongodb))
 
 - [x] Product demo video (49 seconds)
 - [x] GitHub Action for automated PR comparison

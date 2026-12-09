@@ -436,6 +436,8 @@ def _print_human(
 
     for notice in result.notices:
         print(f"\n  Note: {NOTICE_MESSAGES.get(notice, notice)}")
+        if result.notice_subjects.get(notice):
+            print(f"        ({', '.join(result.notice_subjects[notice])})")
 
     if not findings:
         print("\n  No behavioral differences found.\n")

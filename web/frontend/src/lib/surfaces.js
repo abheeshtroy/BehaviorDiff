@@ -13,6 +13,7 @@
 export const DATABASE_LABELS = {
   postgres: "Postgres",
   mysql: "MySQL",
+  mongodb: "MongoDB",
 };
 
 /**
@@ -27,6 +28,7 @@ export const DATABASE_LABELS = {
 export const DATASTORE_VOCABULARY = {
   postgres: { dataset: "table", record: "row" },
   mysql: { dataset: "table", record: "row" },
+  mongodb: { dataset: "collection", record: "document" },
 };
 
 const NEUTRAL_VOCABULARY = { dataset: "dataset", record: "record" };

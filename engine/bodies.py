@@ -36,6 +36,7 @@ from engine.identity import (
     Identity,
     Noise,
     Overlay,
+    bind_ids,
     changed,
     excused,
     kind_of,
@@ -108,7 +109,7 @@ def _walk(
         return
     gb, gt = i.is_generated(path, b), i.is_generated(path, t)
     if gb and gt:
-        if not ov.bind(b, t):
+        if not bind_ids(ov, b, t):
             out.append(changed(path, b, t))
         return
     if gb or gt or not same_value(i.leaf(b), i.leaf(t)):
@@ -156,7 +157,7 @@ def _bag(b: list, t: list, path: str, i: Identity, ov: Overlay) -> list[str]:
 
     gen_b = [x for x in b if i.is_generated(elem, x)]
     gen_t = [x for x in t if i.is_generated(elem, x)]
-    if plain(b) != plain(t) or len(gen_b) != len(gen_t):
+    if plain(b) != plain(t) or Counter(map(kind_of, gen_b)) != Counter(map(kind_of, gen_t)):
         return [_unmatched_scalars(b, t, elem, i)]
     free_t = set(gen_t)
     for x in sorted(gen_b):
@@ -167,7 +168,7 @@ def _bag(b: list, t: list, path: str, i: Identity, ov: Overlay) -> list[str]:
             return [changed(elem, x, y)]
         free_t.discard(y)
     for x, y in zip(sorted(v for v in gen_b if ov.b2t.get(v, i.b2t.get(v)) is None), sorted(free_t)):
-        if not ov.bind(x, y):
+        if not bind_ids(ov, x, y):
             return [changed(elem, x, y)]
     return []
 
@@ -175,7 +176,7 @@ def _bag(b: list, t: list, path: str, i: Identity, ov: Overlay) -> list[str]:
 def _unmatched_scalars(b: list, t: list, elem: str, i: Identity) -> ChangedPath:
     """A scalar list's elements that found no partner: (kind, absent) for base's, (absent, kind) for target's."""
     def key(x: Any) -> tuple[str, str]:
-        return ("id", "") if i.is_generated(elem, x) else (type(i.leaf(x)).__name__, repr(i.leaf(x)))
+        return ("id", kind_of(x)) if i.is_generated(elem, x) else (type(i.leaf(x)).__name__, repr(i.leaf(x)))
 
     only_b = Counter(map(key, b)) - Counter(map(key, t))
     only_t = Counter(map(key, t)) - Counter(map(key, b))

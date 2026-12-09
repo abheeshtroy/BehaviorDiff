@@ -13,7 +13,7 @@ import pytest
 from engine.identity import strictly_equal
 from engine.manifest import NormalizeConfig
 from engine.observers import datastore
-from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot
+from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot, _key_tuple, diff
 from engine.observers.postgres import PostgresObserver, PostgresObserverError
 
 
@@ -225,3 +225,64 @@ def test_strictly_equal_keeps_json_types_apart_at_any_depth() -> None:
     assert not strictly_equal({"a": 1}, {"a": 1, "b": 2})
     assert strictly_equal({"a": 1, "b": [True]}, {"b": [True], "a": 1})
     assert strictly_equal(None, None)
+
+
+# -- record keys ---------------------------------------------------------------
+#
+# A key read from a document store can be any value: a bool, an embedded
+# document, a list. _key_tuple must make every one hashable, and tell apart
+# exactly the keys the database tells apart.
+
+
+def _keyed(*records: dict) -> Snapshot:
+    return Snapshot(datasets={"things": list(records)}, key_fields={"things": ["_id"]})
+
+
+def test_a_bool_key_and_an_int_key_never_collide() -> None:
+    assert _key_tuple(["_id"], "things", {"_id": True}) != _key_tuple(["_id"], "things", {"_id": 1})
+    assert _key_tuple(["_id"], "things", {"_id": 1}) != _key_tuple(["_id"], "things", {"_id": 1.0})
+
+    # true and 1 are two records: replacing one with the other is a delete and an insert.
+    delta = diff(_keyed({"_id": True, "v": "a"}), _keyed({"_id": 1, "v": "a"}))
+    assert delta.datasets["things"].deleted == [{"_id": True, "v": "a"}]
+    assert delta.datasets["things"].inserted == [{"_id": 1, "v": "a"}]
+    assert delta.datasets["things"].modified == []
+
+
+def test_an_embedded_document_works_as_a_key() -> None:
+    key = {"region": "eu", "n": 7}
+    assert hash(_key_tuple(["_id"], "things", {"_id": key}))
+
+    delta = diff(_keyed({"_id": key, "v": 1}), _keyed({"_id": dict(key), "v": 2}))
+    (change,) = delta.datasets["things"].modified
+    assert change.key == {"_id": key}
+    assert change.before["v"] == 1 and change.after["v"] == 2
+
+
+def test_an_embedded_document_key_s_field_order_counts() -> None:
+    # The database treats {a: 1, b: 2} and {b: 2, a: 1} as different _ids.
+    assert _key_tuple(["_id"], "things", {"_id": {"a": 1, "b": 2}}) != _key_tuple(
+        ["_id"], "things", {"_id": {"b": 2, "a": 1}}
+    )
+    delta = diff(_keyed({"_id": {"a": 1, "b": 2}}), _keyed({"_id": {"b": 2, "a": 1}}))
+    assert len(delta.datasets["things"].deleted) == 1
+    assert len(delta.datasets["things"].inserted) == 1
+
+
+def test_a_list_key_and_nested_values_are_hashable_and_tagged() -> None:
+    assert _key_tuple(["_id"], "t", {"_id": [1, {"x": True}]}) != _key_tuple(["_id"], "t", {"_id": [1, {"x": 1}]})
+    assert hash(_key_tuple(["_id"], "t", {"_id": [1, {"x": [True]}]}))
+
+
+def test_a_key_of_an_unhashable_type_fails_naming_the_dataset() -> None:
+    with pytest.raises(DatastoreObserverError, match="dataset 'things'.*can't be used as a key"):
+        _key_tuple(["_id"], "things", {"_id": {1, 2}})
+
+
+def test_plain_keys_still_diff_as_before() -> None:
+    delta = diff(
+        Snapshot(datasets={"t": [{"id": 2, "v": 1}, {"id": 10, "v": 1}]}, key_fields={"t": ["id"]}),
+        Snapshot(datasets={"t": [{"id": 2, "v": 2}, {"id": 10, "v": 2}, {"id": 3, "v": 0}]}, key_fields={"t": ["id"]}),
+    )
+    assert [c.key for c in delta.datasets["t"].modified] == [{"id": 10}, {"id": 2}]  # sorted as text, as always
+    assert delta.datasets["t"].inserted == [{"id": 3, "v": 0}]

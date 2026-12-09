@@ -1,0 +1,38 @@
+# Benchmark regression 42: order events go to a misspelt collection.
+#
+# Target writes its event to orders_events, which MongoDB creates on that
+# first insert. Both collections are found by discovery after the workflow:
+# base's event is missing from order_events (record_deleted) and target's
+# lands in orders_events (record_inserted).
+app:
+  name: orders-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: mongodb
+  seed: seed.json
+  # No observe_datasets: every collection is discovered, including orders and
+  # order_events, which the app creates on its first write.
+
+compare:
+  base_ref: main
+  target_ref: bug/events-collection-typo
+  repo: ../.demo-repo-mongo  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: place-an-order
+    steps:
+      - method: POST
+        path: /api/orders
+        body: {"items": [{"sku": "MUG-BLACK", "qty": 1}, {"sku": "HAT-RED", "qty": 2}], "tags": ["gift", "fragile", "express", "priority"]}
+        capture: {"order_id": "$.order_id"}
+      - method: GET
+        path: /api/orders/{order_id}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "headers.date"      # response clock, not behaviour

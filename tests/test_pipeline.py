@@ -680,12 +680,9 @@ def test_direct_mode_passes_the_given_dsns_through(patched: _Patched) -> None:
         )
 
     assert "database_observation_skipped" not in _stages(events)
-    assert [call.args[0] for call in observer_class.call_args_list] == [
-        BASE_DSN,
-        TARGET_DSN,
-        BASE_DSN,
-        TARGET_DSN,
-    ]
+    # Before and after the workflows: each version's snapshot, then each
+    # version's dataset list (are the named datasets there at all?).
+    assert [call.args[0] for call in observer_class.call_args_list] == [BASE_DSN, TARGET_DSN] * 4
 
 
 def test_direct_mode_without_dsns_skips_database_observation(patched: _Patched) -> None:
@@ -1015,3 +1012,147 @@ def test_the_database_image_the_orchestrator_ran_reaches_the_comparison(patched:
         list(run_pipeline(parse_manifest(_manifest_dict(with_database=True))))
 
     assert patched.compare.call_args.kwargs["database_image"] == "postgres:13-alpine"
+
+
+# -- datasets created at runtime, and what the run could not observe ------------------
+#
+# A fake datastore whose state is a dict per dsn, so a workflow can create a
+# dataset the way a document store does: on its first write.
+
+
+class _FakeStore(pipeline_module.DatastoreObserver):
+    state: dict[str, dict[str, list[dict[str, Any]]]] = {}
+
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+
+    def list_datasets(self) -> list[str]:
+        return sorted(self.state.setdefault(self.dsn, {}))
+
+    def key_fields(self, datasets: list[str]) -> dict[str, list[str]]:
+        return {dataset: ["_id"] for dataset in datasets}
+
+    def snapshot(self, datasets: list[str]) -> Any:
+        tables = self.state.setdefault(self.dsn, {})
+        return pipeline_module.Snapshot(
+            datasets={d: [dict(r) for r in tables.get(d, [])] for d in datasets},
+            key_fields={d: ["_id"] for d in datasets},
+        )
+
+
+class _FakeAdapter(pg_adapter.PostgresAdapter):
+    name = "fakestore"
+    label = "FakeStore"
+    notices: dict[str, dict[str, list[str]]] = {}
+
+    def observer(self, dsn: str) -> Any:
+        return _FakeStore(dsn)
+
+    def run_notices(self, dsn: str) -> dict[str, list[str]]:
+        return self.notices.get(dsn, {})
+
+
+@pytest.fixture
+def fakestore(patched: _Patched) -> Iterator[_Patched]:
+    from engine.datastores.registry import register_adapter, unregister_adapter
+
+    register_adapter(_FakeAdapter())
+    _FakeStore.state = {BASE_DSN: {"products": [{"_id": "p1", "stock": 5}]},
+                        TARGET_DSN: {"products": [{"_id": "p1", "stock": 5}]}}
+    _FakeAdapter.notices = {}
+    patched.orchestrator.start.return_value = _handles(with_dsns=True)
+    patched.orchestrator.reset.return_value = _handles(with_dsns=True)
+    try:
+        yield patched
+    finally:
+        unregister_adapter("fakestore")
+
+
+def _fakestore_manifest(*, observe: list[str] | None = None, calibration_runs: int = 1) -> Manifest:
+    data = _manifest_dict(with_database=True, calibration_runs=calibration_runs)
+    data["database"] = {"type": "fakestore", "seed": "seed.json", "settle_timeout": 0}
+    if observe is not None:
+        data["database"]["observe_datasets"] = observe
+    return parse_manifest(data)
+
+
+def _writes_on_run(patched: _Patched, writes: dict[str, tuple[str, dict[str, Any]]]) -> list[int]:
+    """Each workflow run inserts one record per dsn, into a dataset it may create; returns the run counter."""
+    original = patched.run_workflows.side_effect
+    runs = [0]
+
+    def run(workflows, handles, client=None):  # noqa: ANN001, ANN202
+        runs[0] += 1
+        for dsn, (dataset, record) in writes.items():
+            _FakeStore.state[dsn].setdefault(dataset, []).append({**record, "_id": f"{record['_id']}-{runs[0]}"})
+        return original(workflows, handles, client=client)
+
+    patched.run_workflows.side_effect = run
+    return runs
+
+
+def test_a_dataset_a_workflow_creates_is_observed_against_an_empty_before(fakestore: _Patched) -> None:
+    _writes_on_run(fakestore, {BASE_DSN: ("order_events", {"_id": "e"}), TARGET_DSN: ("orders_events", {"_id": "e"})})
+
+    events = list(run_pipeline(_fakestore_manifest()))
+
+    db_diff = fakestore.compare.call_args.kwargs["database_diff"]
+    assert db_diff.datasets["order_events"].deleted == [{"_id": "e-1"}]  # base wrote it, target never did
+    assert db_diff.datasets["orders_events"].inserted == [{"_id": "e-1"}]
+    phases = [e.data for e in events if e.stage == "observing_database"]
+    assert phases[0]["datasets"] == ["products"]
+    assert phases[1]["datasets"] == ["order_events", "orders_events", "products"]
+
+
+def test_calibration_runs_discover_runtime_datasets_too(fakestore: _Patched) -> None:
+    from engine.calibration import CalibrationSamples
+
+    _writes_on_run(fakestore, {BASE_DSN: ("order_events", {"_id": "e"}), TARGET_DSN: ("order_events", {"_id": "e"})})
+    added: list[Any] = []
+    real_add = CalibrationSamples.add_run
+
+    def spy(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        added.append(args[2])  # the base delta
+        return real_add(self, *args, **kwargs)
+
+    def reset() -> RunHandles:
+        # A reset drops what the workflows created, as the real one does.
+        for dsn in (BASE_DSN, TARGET_DSN):
+            _FakeStore.state[dsn] = {"products": [{"_id": "p1", "stock": 5}]}
+        return _handles(with_dsns=True)
+
+    fakestore.orchestrator.reset.side_effect = reset
+    with patch.object(CalibrationSamples, "add_run", spy):
+        list(run_pipeline(_fakestore_manifest(calibration_runs=2)))
+
+    assert len(added) == 2
+    for base_delta in added:  # the calibration run and the comparison run
+        assert [r["_id"][:1] for r in base_delta.datasets["order_events"].inserted] == ["e"]
+
+
+def test_a_named_dataset_neither_version_ever_has_is_a_notice(fakestore: _Patched) -> None:
+    _writes_on_run(fakestore, {BASE_DSN: ("orders", {"_id": "o"}), TARGET_DSN: ("orders", {"_id": "o"})})
+
+    list(run_pipeline(_fakestore_manifest(observe=["products", "orders", "ordres"])))
+
+    # "orders" appears only after the workflows; "ordres" never does.
+    assert fakestore.compare.call_args.kwargs["run_notices"] == {"dataset_never_seen": ["ordres"]}
+
+
+def test_named_datasets_that_exist_raise_no_notice(fakestore: _Patched) -> None:
+    list(run_pipeline(_fakestore_manifest(observe=["products"])))
+    assert fakestore.compare.call_args.kwargs["run_notices"] == {}
+
+
+def test_the_adapter_s_run_notices_from_both_versions_reach_the_comparison(fakestore: _Patched) -> None:
+    _FakeAdapter.notices = {
+        BASE_DSN: {"unobserved_database_written": ["shop"]},
+        TARGET_DSN: {"unobserved_database_written": ["shop", "audit"]},
+    }
+    list(run_pipeline(_fakestore_manifest()))
+    assert fakestore.compare.call_args.kwargs["run_notices"] == {"unobserved_database_written": ["audit", "shop"]}
+
+
+def test_the_default_adapter_hook_adds_no_notices() -> None:
+    assert pg_adapter.PostgresAdapter().run_notices(BASE_DSN) == {}
+    assert mysql_adapter.MySQLAdapter().run_notices("mysql://u:p@h/db") == {}

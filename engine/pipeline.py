@@ -62,7 +62,7 @@ from ai.workflow_gen import (
     generate_workflows,
 )
 from engine.calibration import CalibrationSamples, MeasuredInstability
-from engine.comparator import compare
+from engine.comparator import NOTICE_DATASET_NEVER_SEEN, compare
 from engine.datastores.base import DatastoreAdapter
 from engine.datastores.registry import get_adapter
 from engine.manifest import Manifest, NormalizeConfig
@@ -246,6 +246,8 @@ def run_pipeline(
                 handles = orchestrator.reset()
 
         base_db_before = target_db_before = None
+        # The named datasets either version had at some point of the comparison run.
+        seen_datasets: set[str] = set()
         if db is not None:
             assert manifest.database is not None
             yield emit(
@@ -260,6 +262,7 @@ def run_pipeline(
             )
             base_db_before = db.adapter.observer(handles.base_database_dsn).snapshot(db.base_datasets)
             target_db_before = db.adapter.observer(handles.target_database_dsn).snapshot(db.target_datasets)
+            seen_datasets = _named_datasets_present(db, handles)
 
         # Run workflows. One shared client across all of them, the same way
         # run_workflows would if it were handed the whole list at once; the
@@ -303,23 +306,34 @@ def run_pipeline(
 
         # Observe the database
         base_delta = target_delta = None
+        run_notices: dict[str, set[str]] = {}
         if db is not None:
             assert manifest.database is not None
             assert base_db_before is not None and target_db_before is not None
+            base_after_datasets = _datasets_after(db, handles.base_database_dsn, db.base_datasets)
+            target_after_datasets = _datasets_after(db, handles.target_database_dsn, db.target_datasets)
+            after_datasets = sorted(set(base_after_datasets) | set(target_after_datasets))
             yield emit(
                 "observing_database",
-                f"Snapshotting {len(db.all_datasets)} dataset(s) after the workflows ran",
+                f"Snapshotting {len(after_datasets)} dataset(s) after the workflows ran",
                 {
                     "phase": "after",
-                    "datasets": db.all_datasets,
+                    "datasets": after_datasets,
                     "discovered": db.discovered,
                     "database_type": manifest.database.type,
                 },
             )
-            base_db_after = _settled(db.adapter.observer(handles.base_database_dsn), db.base_datasets, manifest)
-            target_db_after = _settled(db.adapter.observer(handles.target_database_dsn), db.target_datasets, manifest)
+            base_db_before, base_db_after = _snapshot_after(
+                db.adapter.observer(handles.base_database_dsn), base_db_before, db.base_datasets,
+                base_after_datasets, manifest,
+            )
+            target_db_before, target_db_after = _snapshot_after(
+                db.adapter.observer(handles.target_database_dsn), target_db_before, db.target_datasets,
+                target_after_datasets, manifest,
+            )
             base_delta = DatastoreObserver.diff(base_db_before, base_db_after)
             target_delta = DatastoreObserver.diff(target_db_before, target_db_after)
+            run_notices = _database_notices(db, handles, seen_datasets | _named_datasets_present(db, handles))
         observed_runs.append(
             _RunObservation(base_obs, target_obs, base_delta, target_delta, *_recorded_calls(handles))
         )
@@ -406,6 +420,7 @@ def run_pipeline(
             instability=instability,
             fixed=fixed,
             database_image=handles.database_image,
+            run_notices={code: sorted(names) for code, names in run_notices.items()},
         )
 
         # AI layer: intent extraction + finding classification. Advisory only —
@@ -493,8 +508,8 @@ def _resolve_datasets(manifest: Manifest, handles: RunHandles) -> _DatabaseObser
     migration the target runs on startup can give it a dataset base doesn't
     have, and each version must snapshot only datasets that exist in its own
     database. The deltas are compared per dataset, so a dataset one side
-    lacks reads as "no change" on that side. Datasets a workflow creates
-    mid-run are not discovered.
+    lacks reads as "no change" on that side. A dataset a workflow creates
+    mid-run is found by listing again after the workflows (_datasets_after).
     """
     assert manifest.database is not None
     adapter = get_adapter(manifest.database.type)
@@ -579,6 +594,72 @@ def _collect_fixed(
     return frozenset(fixed)
 
 
+def _datasets_after(db: _DatabaseObservation, dsn: str | None, before: list[str]) -> list[str]:
+    """The datasets one version's after-snapshot reads: those it read before, then any found since.
+
+    Only when the manifest names no datasets: a dataset a workflow created
+    (some databases create one on its first write) is discovered after the
+    workflows, and read against an empty before.
+    """
+    if not db.discovered:
+        return before
+    found = db.adapter.observer(dsn).discover_datasets()
+    new = sorted(set(found) - set(before))
+    if new:
+        log.info("datasets created during the workflows", datasets=new)
+    return [*before, *new]
+
+
+def _snapshot_after(
+    observer: DatastoreObserver,
+    before: Snapshot,
+    before_datasets: list[str],
+    after_datasets: list[str],
+    manifest: Manifest,
+) -> tuple[Snapshot, Snapshot]:
+    """The after-snapshot, and the before it is diffed against: a dataset first seen after is empty before."""
+    after = _settled(observer, after_datasets, manifest)
+    new = after_datasets[len(before_datasets):]
+    if new:
+        before = Snapshot(
+            datasets={**before.datasets, **{dataset: [] for dataset in new}},
+            key_fields={**before.key_fields, **{dataset: after.key_fields[dataset] for dataset in new}},
+        )
+    return before, after
+
+
+def _named_datasets_present(db: _DatabaseObservation, handles: RunHandles) -> set[str]:
+    """Which of the manifest's observe_datasets either version has right now; nothing to check when discovered."""
+    if db.discovered:
+        return set()
+    present: set[str] = set()
+    for dsn in (handles.base_database_dsn, handles.target_database_dsn):
+        present |= set(db.adapter.observer(dsn).list_datasets())
+    return present & set(db.base_datasets)
+
+
+def _database_notices(db: _DatabaseObservation, handles: RunHandles, seen: set[str]) -> dict[str, set[str]]:
+    """What the comparison run could not observe in the database, as notice code -> names.
+
+    seen is the named datasets either version had before or after the
+    workflows; a named one never seen gets dataset_never_seen. Then whatever
+    the adapter reports (DatastoreAdapter.run_notices), for both versions.
+    """
+    notices: dict[str, set[str]] = {}
+    if not db.discovered:
+        never_seen = set(db.base_datasets) - seen
+        if never_seen:
+            log.warning("observe_datasets names datasets neither version has", datasets=sorted(never_seen))
+            notices[NOTICE_DATASET_NEVER_SEEN] = never_seen
+    for dsn in (handles.base_database_dsn, handles.target_database_dsn):
+        assert dsn is not None
+        for code, names in db.adapter.run_notices(dsn).items():
+            notices.setdefault(code, set()).update(names)
+    if notices:
+        log.warning("database surface not fully observed", notices={c: sorted(n) for c, n in notices.items()})
+    return notices
+
+
 def _observe_once(
     manifest: Manifest,
     handles: RunHandles,
@@ -600,8 +681,14 @@ def _observe_once(
 
     if db is None:
         return _RunObservation(base_http, target_http, None, None, base_calls, target_calls)
-    base_after = _settled(db.adapter.observer(handles.base_database_dsn), db.base_datasets, manifest)
-    target_after = _settled(db.adapter.observer(handles.target_database_dsn), db.target_datasets, manifest)
+    base_before, base_after = _snapshot_after(
+        db.adapter.observer(handles.base_database_dsn), base_before, db.base_datasets,
+        _datasets_after(db, handles.base_database_dsn, db.base_datasets), manifest,
+    )
+    target_before, target_after = _snapshot_after(
+        db.adapter.observer(handles.target_database_dsn), target_before, db.target_datasets,
+        _datasets_after(db, handles.target_database_dsn, db.target_datasets), manifest,
+    )
     return _RunObservation(
         base_http,
         target_http,

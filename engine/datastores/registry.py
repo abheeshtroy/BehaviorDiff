@@ -16,6 +16,7 @@ from engine.datastores.base import DatastoreAdapter
 _BUILTIN: dict[str, str] = {
     "postgres": "engine.datastores.postgres:PostgresAdapter",
     "mysql": "engine.datastores.mysql:MySQLAdapter",
+    "mongodb": "engine.datastores.mongodb:MongoAdapter",
 }
 
 _loaded: dict[str, DatastoreAdapter] = {}

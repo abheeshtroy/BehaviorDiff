@@ -17,6 +17,7 @@ default, so an existing adapter never breaks.
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,11 @@ if TYPE_CHECKING:
     from docker.models.volumes import Volume
 
     from engine.observers.datastore import DatastoreObserver
+
+
+# The database the app and the engine use inside each version's server, when
+# the manifest's database.name doesn't name another.
+DEFAULT_DATABASE_NAME = "behaviordiff"
 
 
 class DatastoreDsnError(ValueError):
@@ -51,6 +57,9 @@ class ProvisionContext:
     image: str
     register_container: Callable[[Container], None]
     register_volume: Callable[[Volume], None]
+    # The manifest's database.name; only an adapter whose validate_database_name
+    # accepts another name ever sees one.
+    database_name: str = DEFAULT_DATABASE_NAME
 
 
 @dataclass
@@ -105,3 +114,37 @@ class DatastoreAdapter(ABC):
     @abstractmethod
     def validate_dsn(self, dsn: str) -> None:
         """Raise DatastoreDsnError if dsn cannot be a connection string for this database."""
+
+    # -- optional hooks: each has a default, so an adapter that has no use for
+    # one leaves it alone.
+
+    def validate_database_name(self, name: str) -> None:
+        """Raise ValueError if this adapter can't run a database called name (the manifest's database.name).
+
+        Default: only DEFAULT_DATABASE_NAME, the name the adapter's credentials
+        and connection strings are built around.
+        """
+        if name != DEFAULT_DATABASE_NAME:
+            raise ValueError(
+                f"database.type {self.name!r} does not support database.name: its database is always "
+                f"named {DEFAULT_DATABASE_NAME!r}; remove database.name (got {name!r})"
+            )
+
+    def identifier_pattern(self) -> re.Pattern[str] | None:
+        """Plain strings of this shape are identifiers in a run on this database. Default: none.
+
+        Only for a database whose generated ids have a shape of their own that
+        reaches responses and outbound bodies as plain text. Every value that
+        matches is treated as an identifier, which with calibration_runs of 1
+        can bind away a real change in a value that merely has the shape, so
+        an adapter adds one only for its own ids.
+        """
+        return None
+
+    def run_notices(self, dsn: str) -> dict[str, list[str]]:
+        """What this database holds that the run did not observe: notice code -> the names involved.
+
+        Called on each version's database after the comparison run's
+        workflows, orchestrated or attached. Default: nothing.
+        """
+        return {}

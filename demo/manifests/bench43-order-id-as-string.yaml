@@ -1,0 +1,36 @@
+# Benchmark regression 43: the order's _id is stored as a string.
+#
+# _id = str(ObjectId()): the same 24 hex digits, as a string instead of an
+# ObjectId. Both are generated ids that map one to one, so only the kind
+# changes, and it is reported: orders._id and order_events.order_id
+# (objectId -> string). POST only: by design, target's GET would 404.
+app:
+  name: orders-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: mongodb
+  seed: seed.json
+  # No observe_datasets: every collection is discovered, including orders and
+  # order_events, which the app creates on its first write.
+
+compare:
+  base_ref: main
+  target_ref: bug/order-id-as-string
+  repo: ../.demo-repo-mongo  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: place-an-order
+    steps:
+      - method: POST
+        path: /api/orders
+        body: {"items": [{"sku": "MUG-BLACK", "qty": 1}, {"sku": "HAT-RED", "qty": 2}], "tags": ["gift", "fragile", "express", "priority"]}
+        capture: {"order_id": "$.order_id"}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "headers.date"      # response clock, not behaviour

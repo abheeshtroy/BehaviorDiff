@@ -7,6 +7,7 @@ hardcoded here — every detail comes from the parsed manifest.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,8 @@ from pydantic import (
     model_validator,
 )
 
-from engine.datastores.registry import adapter_names
+from engine.datastores.base import DEFAULT_DATABASE_NAME
+from engine.datastores.registry import adapter_names, get_adapter
 
 _HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
@@ -73,6 +75,10 @@ class DatabaseConfig(StrictModel):
     # manifest (ai/manifest_gen.py) knows them.
     type: DatabaseType = Field(json_schema_extra={"enum": adapter_names()})
     seed: str
+    # The database the app and the engine use inside each version's server.
+    # Only an adapter that can run a database of another name accepts one
+    # (DatastoreAdapter.validate_database_name); the rest take only the default.
+    name: str = DEFAULT_DATABASE_NAME
     # The image the database runs from; absent uses the adapter's default
     # image. Other images of the same database may work; the README lists the
     # ones each adapter is tested with.
@@ -96,7 +102,7 @@ class DatabaseConfig(StrictModel):
     # lists on its own when their order varies across identical runs; declare
     # the ones it can't see vary (calibration_runs of 1, say). A mapping rather
     # than "dataset.path" strings, because a dataset name may itself contain
-    # dots (a MongoDB collection, say).
+    # dots (a document store's collection, say).
     unordered_lists: dict[str, list[str]] = Field(default_factory=dict)
 
     @field_validator("type")
@@ -134,6 +140,11 @@ class DatabaseConfig(StrictModel):
                 if not path.strip():
                     raise ValueError(f"unordered_lists[{dataset!r}] entries must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def name_is_one_the_adapter_runs(self) -> "DatabaseConfig":
+        get_adapter(self.type).validate_database_name(self.name)
+        return self
 
     @model_validator(mode="after")
     def unordered_lists_name_observed_datasets(self) -> "DatabaseConfig":
@@ -279,6 +290,17 @@ class NormalizeConfig(StrictModel):
     # calibration off: one run per version, rules only.
     calibration_runs: StrictInt = Field(default=3, ge=1)
 
+    # The run's datastore adapter's identifier shape (identifier_pattern), set
+    # from database.type when the manifest is validated. Not a manifest field:
+    # recognizing more shapes as identifiers widens what a one-run comparison
+    # can bind away, so only the adapter whose ids have that shape adds it.
+    _identifier_pattern: re.Pattern[str] | None = PrivateAttr(default=None)
+
+    @property
+    def identifier_pattern(self) -> re.Pattern[str] | None:
+        """Plain strings of this shape are identifiers in this run, besides UUIDs and uuid_fields."""
+        return self._identifier_pattern
+
     @field_validator("ignore_record_order")
     @classmethod
     def ignore_record_order_is_deprecated(cls, value: list[str]) -> list[str]:
@@ -303,6 +325,13 @@ class Manifest(StrictModel):
     # it stays out of the YAML surface (a `source_path:` key in a manifest is
     # still an unknown field) and out of model_dump.
     _source_path: Path | None = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def identifiers_take_the_adapter_s_shape(self) -> "Manifest":
+        """The run's adapter says which plain strings, if any, are identifiers besides UUIDs."""
+        if self.database is not None:
+            self.normalize._identifier_pattern = get_adapter(self.database.type).identifier_pattern()
+        return self
 
     @model_validator(mode="after")
     def workflow_names_are_unique(self) -> "Manifest":

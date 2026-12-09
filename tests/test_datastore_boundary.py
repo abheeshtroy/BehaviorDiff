@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-_NAMES = re.compile(r"postgres|mysql|psycopg|pymysql", re.IGNORECASE)
+_NAMES = re.compile(r"postgres|mysql|psycopg|pymysql|mongo|bson", re.IGNORECASE)
 
 # Where database-specific code belongs.
 _ALLOWED_DIRS = ("engine/datastores/", "engine/observers/")
@@ -35,7 +35,8 @@ _ALLOWLIST = {
     # names and fills database_type with "postgres".
     "web/store.py",
     # Rebuilds the benchmark's demo repositories through the demo builder,
-    # whose MySQL demo app has its own entry point (build_mysql).
+    # whose MySQL and MongoDB demo apps have their own entry points
+    # (build_mysql, build_mongo).
     "bench/eval.py",
     # The manifest generator writes a database section only for an app that
     # appears to use Postgres. That is a limit on what it generates, not

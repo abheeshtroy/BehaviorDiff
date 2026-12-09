@@ -33,7 +33,7 @@ from typing import Any, Iterable, Mapping
 import structlog
 from pydantic import BaseModel, Field
 
-from engine.identity import _ABSENT, KINDS, ChangedPath, Identity, diff_paths, kinds_at, strictly_equal
+from engine.identity import _ABSENT, KINDS, ChangedPath, Identity, diff_paths, kind_of, kinds_at, strictly_equal
 from engine.manifest import NormalizeConfig
 from engine.bodies import literal_record_diff
 from engine.matching import Bags, Item, Match, has_list, changed_paths, match_items
@@ -427,15 +427,19 @@ def _diff_dataset(
     before_by_key = {_key_tuple(key_fields, dataset, record): record for record in before_records}
     after_by_key = {_key_tuple(key_fields, dataset, record): record for record in after_records}
 
-    inserted_keys = sorted(after_by_key.keys() - before_by_key.keys(), key=_key_sort_key)
-    deleted_keys = sorted(before_by_key.keys() - after_by_key.keys(), key=_key_sort_key)
-    common_keys = sorted(before_by_key.keys() & after_by_key.keys(), key=_key_sort_key)
+    def order(records: dict[tuple[Any, ...], dict[str, Any]]) -> Any:
+        # Sorted by the key values as they read, the order records always had.
+        return lambda key: _key_sort_key(tuple(records[key][field] for field in key_fields))
+
+    inserted_keys = sorted(after_by_key.keys() - before_by_key.keys(), key=order(after_by_key))
+    deleted_keys = sorted(before_by_key.keys() - after_by_key.keys(), key=order(before_by_key))
+    common_keys = sorted(before_by_key.keys() & after_by_key.keys(), key=order(before_by_key))
 
     inserted = [after_by_key[key] for key in inserted_keys]
     deleted = [before_by_key[key] for key in deleted_keys]
     modified = [
         RecordChange(
-            key=dict(zip(key_fields, key, strict=True)),
+            key={field: before_by_key[key][field] for field in key_fields},
             before=before_by_key[key],
             after=after_by_key[key],
         )
@@ -446,7 +450,26 @@ def _diff_dataset(
 
 
 def _key_tuple(key_fields: list[str], dataset: str, record: dict[str, Any]) -> tuple[Any, ...]:
+    """The record's key as a hashable value that tells key values apart exactly as the database does.
+
+    Each key value is tagged with its kind (identity.kind_of), so a bool and
+    an int never collide (true and 1 are different keys), nor an id and the
+    plain string it prints as. A document or list used as a key (a MongoDB
+    _id may be either) becomes a nested tuple; a document keeps its field
+    order, since {a: 1, b: 2} and {b: 2, a: 1} are different keys there.
+    """
     try:
-        return tuple(record[field] for field in key_fields)
+        return tuple(_hashable_key(record[field]) for field in key_fields)
     except KeyError as exc:
         raise DatastoreObserverError(f"dataset {dataset!r}: record missing key field {exc}: {record}") from exc
+    except TypeError as exc:
+        raise DatastoreObserverError(f"dataset {dataset!r}: a key value can't be used as a key ({exc}): {record}") from exc
+
+
+def _hashable_key(value: Any) -> tuple[Any, ...]:
+    if isinstance(value, dict):
+        return ("object", tuple((key, _hashable_key(item)) for key, item in value.items()))
+    if isinstance(value, list):
+        return ("array", tuple(_hashable_key(item) for item in value))
+    hash(value)  # a value of some other unhashable type fails here, with its type named
+    return (kind_of(value), value)

@@ -1,0 +1,38 @@
+# Benchmark regression 41: stock is decremented with a 64-bit increment.
+#
+# $inc with an Int64 promotes the seeded int32 stock to int64; the values are
+# the same (39 and 28). Two record_modified on products, MUG-BLACK and
+# HAT-RED (whose _id the engine assigned from the seed), at stock
+# (int -> int64).
+app:
+  name: orders-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: mongodb
+  seed: seed.json
+  # No observe_datasets: every collection is discovered, including orders and
+  # order_events, which the app creates on its first write.
+
+compare:
+  base_ref: main
+  target_ref: bug/stock-inc-as-int64
+  repo: ../.demo-repo-mongo  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: place-an-order
+    steps:
+      - method: POST
+        path: /api/orders
+        body: {"items": [{"sku": "MUG-BLACK", "qty": 1}, {"sku": "HAT-RED", "qty": 2}], "tags": ["gift", "fragile", "express", "priority"]}
+        capture: {"order_id": "$.order_id"}
+      - method: GET
+        path: /api/orders/{order_id}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "headers.date"      # response clock, not behaviour
