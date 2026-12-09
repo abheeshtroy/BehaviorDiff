@@ -29,7 +29,9 @@ Matching (one algorithm for all surfaces):
   4. Localising phase, only for components that genuinely differ: fingerprints
      from finest to coarsest (items described by their own content first,
      items that point at them after), then keys references already identified,
-     then one leftover on each side of a group.
+     then the leftovers of a group: one on each side, or interchangeable copies
+     on the side that has more (_interchangeable), paired with the other
+     side's leftovers in a fixed order.
 
 Every phase is load-bearing: tests/identity/test_matching_hard.py removes each
 in turn and shows a specific case going wrong.
@@ -456,7 +458,7 @@ def _localise(
             if tn is not None and tn in left_t:
                 take(bn, tn)
                 progress = True
-        # Exactly one unexplained generated-key item on each side of a group: the same item, changed.
+        # Unexplained generated-key items left in a group: one on each side is the same item, changed.
         per_group: dict = {}
         for bn in left_b:
             if rb[bn].gen_key:
@@ -469,7 +471,53 @@ def _localise(
             if len(bs) == 1 and len(ts) == 1:
                 take(bs[0], ts[0])
                 progress = True
+                continue
+            if not bs or not ts:
+                continue
+            # Several leftovers: pair them only when the side that keeps some
+            # unpaired is copies of one item, so that every assignment reports
+            # the same thing and nothing is guessed. Both sides go in a fixed
+            # order (_stable_order), whatever order the items came in.
+            final = history[-1]
+            if not (
+                (len(bs) >= len(ts) and _interchangeable(bs, rb, final, "b"))
+                or (len(ts) >= len(bs) and _interchangeable(ts, rt, final, "t"))
+            ):
+                continue
+            for bn, tn in zip(_stable_order(bs, rb), _stable_order(ts, rt)):
+                take(bn, tn)
+            progress = True
     return pairs
+
+
+def _own_references(r: Rec) -> list[tuple[str, str]]:
+    """The generated ids r holds outside its own key: what it points at."""
+    return sorted((ep, g) for ep, g in r.edges if ep not in r.item.key_paths)
+
+
+def _interchangeable(ns: list[int], recs: list[Rec], colours: dict, side: str) -> bool:
+    """True when the records ns, all on one side, are copies of one item in every way the matcher can see.
+
+    The same content (labels abstract generated ids and leave out ignored
+    paths); the same refinement colour, so the same place in the graph: a
+    copy that another record points at and one that nothing points at get
+    different colours; and the very same ids referenced, not merely ids
+    that look alike: two copies under two different parents are not copies.
+    Then they differ only in the generated ids that are their own keys.
+    """
+    first = recs[ns[0]]
+    for n in ns:
+        r = recs[n]
+        if colours[(side, n)] != colours[(side, first.n)] or r.label != first.label:
+            return False
+        if _own_references(r) != _own_references(first):
+            return False
+    return True
+
+
+def _stable_order(ns: list[int], recs: list[Rec]) -> list[int]:
+    """ns ordered by content, then by full value: the same order whatever order the items came in."""
+    return sorted(ns, key=lambda n: (repr(recs[n].label), repr(recs[n].item.parts)))
 
 
 # ------------------------------------------------------------------ fixed identifiers

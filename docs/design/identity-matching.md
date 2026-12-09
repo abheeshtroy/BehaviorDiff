@@ -128,8 +128,16 @@ Matching runs in four steps:
    pair by fingerprint from the finest to the coarsest, items described by their
    own content before the items that point at them, so a changed reference reads
    as a changed reference instead of as changed parents. Then items whose keys
-   references have already identified, then a lone leftover on each side of a
-   group. Whatever remains is reported as added or removed.
+   references have already identified, then the leftovers of a group. One on
+   each side is the same item, changed. Several pair only when the side with
+   more of them holds copies of one item: the same content, the same
+   fingerprint (so the same place in the graph: a copy something points at is
+   not a copy of one nothing points at) and the very same references. Then
+   every assignment reports the same thing, so they pair in a fixed order and
+   the surplus copies are what was added or removed: a duplicated insert next
+   to a per-run clock is one inserted record, not one removed and two added.
+   Leftovers that are mixed on both sides stay unpaired. Whatever remains is
+   reported as added or removed.
 
 ## Surfaces
 
