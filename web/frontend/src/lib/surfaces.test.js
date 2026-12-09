@@ -18,7 +18,7 @@ describe("categoryBadgeLabel", () => {
 
   it("falls back to the neutral surface when the engine is unknown or missing", () => {
     expect(categoryBadgeLabel({ category: "database" })).toBe("database");
-    expect(categoryBadgeLabel({ category: "database", database_type: "sqlite" })).toBe("sqlite");
+    expect(categoryBadgeLabel({ category: "database", database_type: "cassandra" })).toBe("cassandra");
   });
 
   it("leaves other surfaces as their category", () => {
@@ -66,6 +66,7 @@ describe("datastoreVocabulary", () => {
   it("gives the SQL engines their native table/row words", () => {
     expect(datastoreVocabulary("postgres")).toEqual({ dataset: "table", record: "row" });
     expect(datastoreVocabulary("mysql")).toEqual({ dataset: "table", record: "row" });
+    expect(datastoreVocabulary("sqlite")).toEqual({ dataset: "table", record: "row" });
   });
 
   it("gives MongoDB its collection/document words", () => {
@@ -92,6 +93,12 @@ describe("findingSummary", () => {
     expect(findingSummary(database("record inserted into orders_events", "mongodb")))
       .toBe("document inserted into orders_events");
     expect(categoryBadgeLabel({ category: "database", database_type: "mongodb" })).toBe("MongoDB");
+  });
+
+  it("shows SQLite's database findings in rows, badged SQLite", () => {
+    expect(findingSummary(database("record modified in tasks (key={'id': 'a'})", "sqlite")))
+      .toBe("row modified in tasks (key={'id': 'a'})");
+    expect(categoryBadgeLabel({ category: "database", database_type: "sqlite" })).toBe("SQLite");
   });
 
   it("keeps the neutral word for an engine without a vocabulary entry", () => {

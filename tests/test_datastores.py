@@ -9,23 +9,26 @@ from engine.datastores.mongodb import MongoAdapter
 from engine.datastores.mysql import MySQLAdapter
 from engine.datastores.postgres import PostgresAdapter
 from engine.datastores.registry import adapter_names, get_adapter
+from engine.datastores.sqlite import SqliteAdapter
 from engine.manifest import ManifestError, parse_manifest
 from engine.observers.mongodb import MongoObserver
 from engine.observers.mysql import MySQLObserver
 from engine.observers.postgres import PostgresObserver
+from engine.observers.sqlite import SqliteObserver
 from engine.report import _database_label
 
 
 def test_the_registry_lists_the_built_in_adapters() -> None:
-    assert adapter_names() == ["postgres", "mysql", "mongodb"]
+    assert adapter_names() == ["postgres", "mysql", "mongodb", "sqlite"]
     assert isinstance(get_adapter("postgres"), PostgresAdapter)
     assert isinstance(get_adapter("mysql"), MySQLAdapter)
     assert isinstance(get_adapter("mongodb"), MongoAdapter)
+    assert isinstance(get_adapter("sqlite"), SqliteAdapter)
 
 
 def test_an_unknown_name_is_refused_naming_the_supported_types() -> None:
-    with pytest.raises(KeyError, match="postgres, mysql, mongodb"):
-        get_adapter("sqlite")
+    with pytest.raises(KeyError, match="postgres, mysql, mongodb, sqlite"):
+        get_adapter("cassandra")
 
 
 def test_each_adapter_is_named_for_its_database_type() -> None:
@@ -39,6 +42,7 @@ def test_each_adapter_is_named_for_its_database_type() -> None:
         ("postgres", "Postgres", "postgres:16-alpine", PostgresObserver),
         ("mysql", "MySQL", "mysql:8.4", MySQLObserver),
         ("mongodb", "MongoDB", "mongo:8.0", MongoObserver),
+        ("sqlite", "SQLite", "python:3.12-alpine", SqliteObserver),
     ],
 )
 def test_built_in_adapters_keep_their_labels_images_and_observers(
@@ -47,18 +51,23 @@ def test_built_in_adapters_keep_their_labels_images_and_observers(
     adapter = get_adapter(name)
     assert adapter.label == label
     assert adapter.default_image == image
-    scheme = {"postgres": "postgresql", "mysql": "mysql", "mongodb": "mongodb"}[name]
-    assert isinstance(adapter.observer(f"{scheme}://u:p@h:1/db"), observer)
+    dsn = {
+        "postgres": "postgresql://u:p@h:1/db",
+        "mysql": "mysql://u:p@h:1/db",
+        "mongodb": "mongodb://u:p@h:1/db",
+        "sqlite": "sqlite+docker://reader/data/app.db",
+    }[name]
+    assert isinstance(adapter.observer(dsn), observer)
 
 
 def test_manifest_refuses_an_unknown_database_type_naming_the_supported_ones() -> None:
     data = {
         "app": {"name": "a", "start": "s", "port": 1, "healthcheck": "/h"},
-        "database": {"type": "sqlite", "seed": "seed.sql"},
+        "database": {"type": "cassandra", "seed": "seed.cql"},
         "compare": {"base_ref": "a", "target_ref": "b"},
         "workflows": [{"name": "w", "steps": [{"method": "GET", "path": "/"}]}],
     }
-    with pytest.raises(ManifestError, match=r"unsupported database type 'sqlite'; supported types: postgres, mysql, mongodb"):
+    with pytest.raises(ManifestError, match=r"unsupported database type 'cassandra'; supported types: postgres, mysql, mongodb, sqlite"):
         parse_manifest(data)
 
 
@@ -66,6 +75,7 @@ def test_report_labels_a_finding_by_its_adapter() -> None:
     assert _database_label("postgres") == "Postgres"
     assert _database_label("mysql") == "MySQL"
     assert _database_label("mongodb") == "MongoDB"
+    assert _database_label("sqlite") == "SQLite"
     # A stored run naming a type no adapter serves is shown as stored.
     assert _database_label("cassandra") == "cassandra"
 

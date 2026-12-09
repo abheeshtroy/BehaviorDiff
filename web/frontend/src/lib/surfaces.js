@@ -14,6 +14,7 @@ export const DATABASE_LABELS = {
   postgres: "Postgres",
   mysql: "MySQL",
   mongodb: "MongoDB",
+  sqlite: "SQLite",
 };
 
 /**
@@ -29,6 +30,7 @@ export const DATASTORE_VOCABULARY = {
   postgres: { dataset: "table", record: "row" },
   mysql: { dataset: "table", record: "row" },
   mongodb: { dataset: "collection", record: "document" },
+  sqlite: { dataset: "table", record: "row" },
 };
 
 const NEUTRAL_VOCABULARY = { dataset: "dataset", record: "record" };

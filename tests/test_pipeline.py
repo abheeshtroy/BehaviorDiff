@@ -1046,6 +1046,8 @@ def test_the_database_image_the_orchestrator_ran_reaches_the_comparison(patched:
 
 class _FakeStore(pipeline_module.DatastoreObserver):
     state: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    # Datasets with no key fields.
+    unkeyed: set[str] = set()
 
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
@@ -1054,7 +1056,7 @@ class _FakeStore(pipeline_module.DatastoreObserver):
         return sorted(self.state.setdefault(self.dsn, {}))
 
     def key_fields(self, datasets: list[str]) -> dict[str, list[str]]:
-        return {dataset: ["_id"] for dataset in datasets}
+        return {dataset: [] if dataset in self.unkeyed else ["_id"] for dataset in datasets}
 
     def snapshot(self, datasets: list[str]) -> Any:
         tables = self.state.setdefault(self.dsn, {})
@@ -1075,6 +1077,9 @@ class _FakeAdapter(pg_adapter.PostgresAdapter):
     def run_notices(self, dsn: str) -> dict[str, list[str]]:
         return self.notices.get(dsn, {})
 
+    def database_version(self, dsn: str) -> str | None:
+        return f"9.9 at {dsn}"
+
 
 @pytest.fixture
 def fakestore(patched: _Patched) -> Iterator[_Patched]:
@@ -1084,6 +1089,7 @@ def fakestore(patched: _Patched) -> Iterator[_Patched]:
     _FakeStore.state = {BASE_DSN: {"products": [{"_id": "p1", "stock": 5}]},
                         TARGET_DSN: {"products": [{"_id": "p1", "stock": 5}]}}
     _FakeAdapter.notices = {}
+    _FakeStore.unkeyed = set()
     patched.orchestrator.start.return_value = _handles(with_dsns=True)
     patched.orchestrator.reset.return_value = _handles(with_dsns=True)
     try:
@@ -1180,3 +1186,30 @@ def test_the_adapter_s_run_notices_from_both_versions_reach_the_comparison(fakes
 def test_the_default_adapter_hook_adds_no_notices() -> None:
     assert pg_adapter.PostgresAdapter().run_notices(BASE_DSN) == {}
     assert mysql_adapter.MySQLAdapter().run_notices("mysql://u:p@h/db") == {}
+
+
+def test_discovered_datasets_without_key_fields_are_a_notice_naming_them(fakestore: _Patched) -> None:
+    _FakeStore.unkeyed = {"audit_log"}
+    _FakeStore.state[BASE_DSN]["audit_log"] = [{"v": 1}]
+    _FakeStore.state[TARGET_DSN]["audit_log"] = [{"v": 1}]
+
+    events = list(run_pipeline(_fakestore_manifest()))
+
+    assert fakestore.compare.call_args.kwargs["run_notices"] == {"unkeyed_dataset": ["audit_log"]}
+    assert [e.data for e in events if e.stage == "observing_database"][-1]["datasets"] == ["products"]
+
+
+def test_named_datasets_raise_no_unkeyed_notice_for_tables_the_manifest_left_out(fakestore: _Patched) -> None:
+    _FakeStore.unkeyed = {"audit_log"}
+    _FakeStore.state[BASE_DSN]["audit_log"] = [{"v": 1}]
+    list(run_pipeline(_fakestore_manifest(observe=["products"])))
+    assert fakestore.compare.call_args.kwargs["run_notices"] == {}
+
+
+def test_the_adapter_s_database_version_reaches_the_comparison(fakestore: _Patched) -> None:
+    list(run_pipeline(_fakestore_manifest()))
+    assert fakestore.compare.call_args.kwargs["database_version"] == f"9.9 at {BASE_DSN}"
+
+
+def test_the_default_adapter_hook_records_no_version() -> None:
+    assert pg_adapter.PostgresAdapter().database_version(BASE_DSN) is None

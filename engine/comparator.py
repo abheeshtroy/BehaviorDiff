@@ -71,6 +71,13 @@ NOTICE_UNOBSERVED_DATABASE_WRITTEN = "unobserved_database_written"
 # list's elements) ended with unpaired items on both sides: an item reported
 # added and another reported removed may be one item seen twice.
 NOTICE_ITEMS_UNPAIRED = "items_unpaired"
+# Datasets were discovered, and some had no key fields, so they were skipped:
+# records are compared by key, and nothing else identifies one.
+NOTICE_UNKEYED_DATASET = "unkeyed_dataset"
+# The database holds SQL views, which are not observed.
+NOTICE_UNOBSERVED_VIEW = "unobserved_view"
+# Values in a JSON-declared column that are not JSON: compared as text.
+NOTICE_JSON_UNPARSED = "json_unparsed"
 
 # What each notice means, for a person reading the run.
 NOTICE_MESSAGES: dict[str, str] = {
@@ -99,6 +106,19 @@ NOTICE_MESSAGES: dict[str, str] = {
         "Some records, outbound calls or list elements could not all be paired between the "
         "versions: a group was left with unpaired items on both sides. An item reported as added "
         "and another reported as removed there may be the same item, changed."
+    ),
+    NOTICE_UNKEYED_DATASET: (
+        "Some tables have no primary key, so they were not observed: a row is compared by its key, "
+        "and nothing else identifies it across snapshots (an implicit row id can be reassigned). "
+        "Declare a primary key to observe them."
+    ),
+    NOTICE_UNOBSERVED_VIEW: (
+        "The database holds views, which are not observed: a change behind them shows only through "
+        "the tables they read from, if those are observed."
+    ),
+    NOTICE_JSON_UNPARSED: (
+        "Some values in columns declared JSON are not valid JSON, so they were compared as text: "
+        "a change anywhere inside one is reported as a change of the whole value."
     ),
 }
 
@@ -166,6 +186,10 @@ class ComparisonMetadata(BaseModel):
     # The image that engine ran from; None when none was observed, or when the
     # run attached to databases it did not start.
     database_image: str | None = None
+    # The database software's version, for an engine whose image doesn't
+    # settle it (an embedded database: the library that read it); None when
+    # not recorded.
+    database_version: str | None = None
 
 
 class ComparisonResult(BaseModel):
@@ -415,6 +439,7 @@ def compare(
     database_type: str | None = None,
     instability: MeasuredInstability | None = None,
     database_image: str | None = None,
+    database_version: str | None = None,
     fixed: Iterable[str] = frozenset(),
     run_notices: Mapping[str, Iterable[str]] | None = None,
 ) -> ComparisonResult:
@@ -423,7 +448,9 @@ def compare(
     database_diff and outbound_diff are optional since a manifest may not
     configure a database or outbound services at all. database_type names the
     engine database_diff came from, and is required alongside it;
-    database_image the image it ran from, when the engine started it.
+    database_image the image it ran from, when the engine started it;
+    database_version the database software's version, when the adapter
+    records one.
 
     instability is what calibration measured; None (or an empty measurement)
     leaves the comparison to the manifest's rules alone.
@@ -495,6 +522,7 @@ def compare(
         duration_seconds=duration_seconds,
         database_type=database_type,
         database_image=database_image if database_diff is not None else None,
+        database_version=database_version if database_diff is not None else None,
     )
 
     log.info(

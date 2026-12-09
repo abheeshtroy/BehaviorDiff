@@ -81,6 +81,21 @@ A record's key is compared the same way: `_key_tuple` tags each key value with
 its kind, so `true` and `1` are different `_id`s, and an embedded document
 used as an `_id` is a key whose field order counts, as it does in MongoDB.
 
+### SQLite values and kinds
+
+SQLite stores each value in one of five storage classes, whatever the
+column's declared type, and the SQLite observer compares by the storage
+class: integer as `int`, real as `float`, text as `str`, null as `None`, and
+blob as `BlobBytes`, a `bytes` subclass registered as the kind `blob` (saved
+as `{"$base64": ...}`). So in a column declared without a type, `2` and `"2"`
+differ, and a version that starts writing one where the other wrote the other
+reports a change of kind. A column declared `JSON` has its text parsed, so its
+fields are paths like any other record's: identifiers inside it are bound and
+compared as they are in a response body, and a noisy field inside it is
+measured on its own. SQLite adds no identifier pattern and no identifier
+kind: an id is an identifier when it looks like a UUID or sits at a
+`uuid_fields` path, as on Postgres and MySQL.
+
 ### The 24-hex rule, and why it is scoped
 
 An ObjectId leaves the database as text: a response or an outbound body

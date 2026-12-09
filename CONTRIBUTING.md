@@ -4,12 +4,14 @@
 
 Every database the engine runs is one **adapter**: a module in
 `engine/datastores/` implementing `DatastoreAdapter` (`engine/datastores/base.py`),
-plus the **observer** it returns, in `engine/observers/`. Postgres, MySQL and
-MongoDB are all built this way, so use them as the reference
+plus the **observer** it returns, in `engine/observers/`. Postgres, MySQL,
+MongoDB and SQLite are all built this way, so use them as the reference
 (`engine/datastores/postgres.py` + `engine/observers/postgres.py`,
 `engine/datastores/mysql.py` + `engine/observers/mysql.py`,
 `engine/datastores/mongodb.py` + `engine/observers/mongodb.py` for a document
-store). Nothing else in
+store, `engine/datastores/sqlite.py` + `engine/observers/sqlite.py` for an
+embedded database with no server: a Docker volume per version, shared by the
+app and a reader container the engine reads it through). Nothing else in
 the engine names a database: the orchestrator, the pipeline, the manifest, the
 report, the CLI and the benchmark look the adapter up by `database.type` in
 `engine/datastores/registry.py`, and `tests/test_datastore_boundary.py` fails if
@@ -46,7 +48,8 @@ Optional hooks, each with a default an adapter that has no use for it leaves alo
 | `app_mounts(instance)` | none | (above) |
 | `validate_database_name(name)` | accepts only `"behaviordiff"` | Whether the adapter can run a database of another name (the manifest's `database.name`, passed to `provision` as `ctx.database_name`). Raise `ValueError` with the reason; the manifest reports it. MongoDB accepts any valid name; Postgres and MySQL refuse any other. |
 | `identifier_pattern()` | `None` | A shape of plain string that is an identifier in a run on this database (MongoDB: 24 lowercase hex digits, an ObjectId as a response or an outbound body carries it). Add one only for your own generated ids: with `calibration_runs` 1, every value of the shape that isn't in the seed is treated as a generated id, so a real change in such a value could be bound away. |
-| `run_notices(dsn)` | `{}` | What the database holds that the run did not observe, as notice code -> names, called for each version after the comparison run's workflows. Each code needs words in `NOTICE_MESSAGES` (`engine/comparator.py`) and `NOTICE_TEXT` (`web/frontend/src/lib/notices.js`). MongoDB reports views and time-series collections (`unobserved_collection`) and other databases holding data (`unobserved_database_written`). |
+| `run_notices(dsn)` | `{}` | What the database holds that the run did not observe, as notice code -> names, called for each version after the comparison run's workflows. Each code needs words in `NOTICE_MESSAGES` (`engine/comparator.py`) and `NOTICE_TEXT` (`web/frontend/src/lib/notices.js`). MongoDB reports views and time-series collections (`unobserved_collection`) and other databases holding data (`unobserved_database_written`); SQLite reports views (`unobserved_view`) and JSON-column values that don't parse (`json_unparsed`). |
+| `database_version(dsn)` | `None` | The version of the database software that read the dsn, recorded as the run's `database_version` and shown in the report after the image. For a database the image name doesn't settle: SQLite is a library, so its version is the reader's. |
 
 New members are only ever added as optional hooks with a default, so an
 existing adapter never breaks. A database that runs as one server container
@@ -77,8 +80,10 @@ per version can reuse `engine/datastores/_server.py` (`start_server_container`,
      observes.
    - `key_fields(datasets)` returns each dataset's key fields in key order,
      and `[]` for one without; `discover_datasets()` on the base class skips a
-     discovered keyless dataset with a warning, and a dataset the manifest
-     names explicitly still fails in `snapshot()`.
+     discovered keyless dataset with a warning, the run names it in an
+     `unkeyed_dataset` notice, and a dataset the manifest names explicitly
+     still fails in `snapshot()`. Never fall back to an implicit row id
+     (SQLite's `rowid`, which `VACUUM` renumbers) as a key.
 
    `compare_deltas` pairs records through the identity-aware matcher
    (`engine/matching.py`; see `docs/design/identity-matching.md`), never by
@@ -118,7 +123,9 @@ per version can reuse `engine/datastores/_server.py` (`start_server_container`,
    `{ dataset: "table", record: "row" }`). Without them the dashboard still
    renders, under the raw `database_type` and the neutral words.
 
-4. **Driver.** Add the Python driver to `dependencies` in `pyproject.toml`.
+4. **Driver.** Add the Python driver to `dependencies` in `pyproject.toml`
+   (SQLite needs none: the standard library's `sqlite3`, run in the reader
+   container).
 
 5. **Tests.**
    - `tests/test_observers_<name>.py`: mock the driver's `connect` and assert
@@ -143,6 +150,7 @@ per version can reuse `engine/datastores/_server.py` (`start_server_container`,
 | `postgres` | `postgres:16-alpine` (default), `postgres:13-alpine` (case 34; 13 is the oldest accepted) |
 | `mysql` | `mysql:8.4` (default), `mariadb:11.4` (case 33) |
 | `mongodb` | `mongo:8.0` (default), `mongo:7.0` (case 48) |
+| `sqlite` | `python:3.12-alpine` (default; the reader container, which must provide `python3` with `sqlite3`; cases 54-60) |
 
 Set another with `database.image`. Other images of the same database may
 work, but are untested.

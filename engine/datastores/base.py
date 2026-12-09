@@ -148,3 +148,11 @@ class DatastoreAdapter(ABC):
         workflows, orchestrated or attached. Default: nothing.
         """
         return {}
+
+    def database_version(self, dsn: str) -> str | None:
+        """The version of the database software that reads dsn, for the run's metadata. Default: not recorded.
+
+        For a database whose version the image name doesn't settle: SQLite
+        is a library, so the version is the reader's, not the app image's.
+        """
+        return None

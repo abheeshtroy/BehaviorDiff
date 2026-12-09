@@ -7,7 +7,7 @@ containers, a real database and the real comparator — matches the findings it
 got against the ones the spec expects, and reports precision and recall over
 the whole set.
 
-    python bench/eval.py             # all 53 cases
+    python bench/eval.py             # all 60 cases
     python bench/eval.py --case 7    # one case, by its number in the spec
     python bench/eval.py --calibration-runs 1   # every case without calibration
 
@@ -353,7 +353,7 @@ def require_docker() -> None:
 
 
 def rebuild_demo_repo() -> None:
-    """Regenerate demo/.demo-repo, .demo-repo-mysql and .demo-repo-mongo so the refs the manifests name are current."""
+    """Regenerate demo/.demo-repo, .demo-repo-mysql, .demo-repo-mongo and .demo-repo-sqlite so the refs the manifests name are current."""
     path = PROJECT_ROOT / "demo" / "build_demo_repo.py"
     spec = importlib.util.spec_from_file_location("build_demo_repo", path)
     if spec is None or spec.loader is None:
@@ -368,6 +368,7 @@ def rebuild_demo_repo() -> None:
         module.build(module.DEFAULT_REPO_DIR, module.DEFAULT_BUILD_DIR)
         module.build_mysql(module.DEFAULT_MYSQL_REPO_DIR)
         module.build_mongo(module.DEFAULT_MONGO_REPO_DIR)
+        module.build_sqlite(module.DEFAULT_SQLITE_REPO_DIR)
     except module.DemoRepoError as exc:
         raise BenchError(f"could not build the demo repository: {exc}") from exc
 

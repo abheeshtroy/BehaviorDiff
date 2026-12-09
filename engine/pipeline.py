@@ -62,7 +62,7 @@ from ai.workflow_gen import (
     generate_workflows,
 )
 from engine.calibration import CalibrationSamples, MeasuredInstability
-from engine.comparator import NOTICE_DATASET_NEVER_SEEN, compare
+from engine.comparator import NOTICE_DATASET_NEVER_SEEN, NOTICE_UNKEYED_DATASET, compare
 from engine.datastores.base import DatastoreAdapter
 from engine.datastores.registry import get_adapter
 from engine.manifest import Manifest, NormalizeConfig
@@ -307,6 +307,7 @@ def run_pipeline(
         # Observe the database
         base_delta = target_delta = None
         run_notices: dict[str, set[str]] = {}
+        database_version: str | None = None
         if db is not None:
             assert manifest.database is not None
             assert base_db_before is not None and target_db_before is not None
@@ -334,6 +335,8 @@ def run_pipeline(
             base_delta = DatastoreObserver.diff(base_db_before, base_db_after)
             target_delta = DatastoreObserver.diff(target_db_before, target_db_after)
             run_notices = _database_notices(db, handles, seen_datasets | _named_datasets_present(db, handles))
+            assert handles.base_database_dsn is not None
+            database_version = db.adapter.database_version(handles.base_database_dsn)
         observed_runs.append(
             _RunObservation(base_obs, target_obs, base_delta, target_delta, *_recorded_calls(handles))
         )
@@ -421,6 +424,7 @@ def run_pipeline(
             instability=instability,
             fixed=fixed,
             database_image=handles.database_image,
+            database_version=database_version,
             run_notices={code: sorted(names) for code, names in run_notices.items()},
         )
 
@@ -440,7 +444,7 @@ def run_pipeline(
             if generate_workflows:
                 proposal = _propose_workflows(diff_text, pr_description)
 
-        # Persist to SQLite for web dashboard
+        # Persist the run for the web dashboard
         result_payload = result.model_dump(mode="json")
         intent_payload = intent.model_dump(mode="json") if intent else None
         classification_payload = classification.model_dump(mode="json") if classification else None
@@ -643,8 +647,10 @@ def _database_notices(db: _DatabaseObservation, handles: RunHandles, seen: set[s
     """What the comparison run could not observe in the database, as notice code -> names.
 
     seen is the named datasets either version had before or after the
-    workflows; a named one never seen gets dataset_never_seen. Then whatever
-    the adapter reports (DatastoreAdapter.run_notices), for both versions.
+    workflows; a named one never seen gets dataset_never_seen. When datasets
+    are discovered, each one discovery skipped for having no key fields gets
+    unkeyed_dataset. Then whatever the adapter reports
+    (DatastoreAdapter.run_notices), for both versions.
     """
     notices: dict[str, set[str]] = {}
     if not db.discovered:
@@ -652,6 +658,15 @@ def _database_notices(db: _DatabaseObservation, handles: RunHandles, seen: set[s
         if never_seen:
             log.warning("observe_datasets names datasets neither version has", datasets=sorted(never_seen))
             notices[NOTICE_DATASET_NEVER_SEEN] = never_seen
+    else:
+        for dsn in (handles.base_database_dsn, handles.target_database_dsn):
+            assert dsn is not None
+            observer = db.adapter.observer(dsn)
+            datasets = observer.list_datasets()
+            keys = observer.key_fields(datasets)
+            unkeyed = {dataset for dataset in datasets if not keys.get(dataset)}
+            if unkeyed:
+                notices.setdefault(NOTICE_UNKEYED_DATASET, set()).update(unkeyed)
     for dsn in (handles.base_database_dsn, handles.target_database_dsn):
         assert dsn is not None
         for code, names in db.adapter.run_notices(dsn).items():

@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-_NAMES = re.compile(r"postgres|mysql|psycopg|pymysql|mongo|bson", re.IGNORECASE)
+_NAMES = re.compile(r"postgres|mysql|psycopg|pymysql|mongo|bson|sqlite", re.IGNORECASE)
 
 # Where database-specific code belongs.
 _ALLOWED_DIRS = ("engine/datastores/", "engine/observers/")
@@ -32,11 +32,14 @@ _BUILD_OUTPUT = {"build", "dist"}
 _ALLOWLIST = {
     # Migrates runs stored before the database surface had a neutral name,
     # when Postgres was the only datastore: it rewrites "postgres" field
-    # names and fills database_type with "postgres".
+    # names and fills database_type with "postgres". It also names SQLite:
+    # it keeps the dashboard's saved runs in a SQLite file
+    # (~/.behaviordiff/runs.db), the web app's own storage, not a database
+    # under test.
     "web/store.py",
     # Rebuilds the benchmark's demo repositories through the demo builder,
-    # whose MySQL and MongoDB demo apps have their own entry points
-    # (build_mysql, build_mongo).
+    # whose MySQL, MongoDB and SQLite demo apps have their own entry points
+    # (build_mysql, build_mongo, build_sqlite).
     "bench/eval.py",
     # The manifest generator writes a database section only for an app that
     # appears to use Postgres. That is a limit on what it generates, not

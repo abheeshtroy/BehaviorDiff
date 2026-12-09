@@ -1,0 +1,34 @@
+# Control 59: the app opens the database in WAL mode.
+#
+# The target switches the database to journal_mode=WAL and keeps its
+# connection open, so committed rows sit in app.db-wal until a checkpoint.
+# Snapshots copy the database with the backup API inside Docker, which reads
+# the WAL too. Expected: nothing.
+app:
+  name: tasks-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: sqlite
+  seed: seed.sql
+  # No observe_datasets: every keyed table is discovered.
+
+compare:
+  base_ref: main
+  target_ref: noop/wal-journal
+  repo: ../.demo-repo-sqlite  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: file-a-task
+    steps:
+      - method: POST
+        path: /api/projects/3f6c2a10-7b1e-4c55-9d2a-1e8b4f0a6c01/tasks
+        body: {"title": "Ship it", "priority": 2, "tags": ["frontend", "urgent", "release", "qa"]}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "headers.date"      # response clock, not behaviour
