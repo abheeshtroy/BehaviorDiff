@@ -5,6 +5,7 @@ Snapshots are read by engine.observers.mysql.MySQLObserver.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,8 @@ import pymysql
 import pymysql.constants.CLIENT
 
 from engine.datastores._server import LOOPBACK, ServerInstance, start_server_container, wait_until_ready
-from engine.datastores.base import DatastoreAdapter, DatastoreDsnError, Instance, ProvisionContext
+from engine.datastores._onboarding import SQL_DATASET_PATTERNS
+from engine.datastores.base import DatastoreAdapter, DatastoreDsnError, Instance, OnboardingSignals, ProvisionContext
 from engine.errors import OrchestratorError
 from engine.observers.datastore import DatastoreObserver, DatastoreObserverError
 from engine.observers.mysql import MySQLObserver, parse_dsn
@@ -29,6 +31,31 @@ _MYSQL_PORT = 3306
 # longer than Postgres does.
 _MYSQL_READY_TIMEOUT_S = 120.0
 _MYSQL_READY_INTERVAL_S = 1.0
+
+
+_ONBOARDING = OnboardingSignals(
+    dependency_patterns=tuple(
+        re.compile(p)
+        for p in (
+            r"pymysql",
+            r"mysqlclient",
+            r"mysql-connector(-python)?",
+            r"aiomysql",
+            r"asyncmy",
+            r"mariadb",
+            r"mysql2?",  # Node's mysql and mysql2, and the Ruby gem mysql2
+            r"github\.com/go-sql-driver/mysql",
+            r"gorm\.io/driver/mysql",
+        )
+    ),
+    image_patterns=(re.compile(r"(.*/)?(mysql|mariadb|mysql-server|percona-server|percona)"),),
+    url_patterns=(re.compile(r"\b(?:mysql|mariadb)(?:\+\w+)?://"),),
+    weak_patterns=(re.compile(r"^\s*(?:import|from)\s+(?:pymysql|MySQLdb|mysql\.connector)\b", re.MULTILINE),),
+    dataset_patterns=SQL_DATASET_PATTERNS,
+    env_names=("DATABASE_URL", "MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_DATABASE"),
+    seed_suffixes=(".sql",),
+    default_seed="seed.sql",
+)
 
 
 class MySQLAdapter(DatastoreAdapter):
@@ -124,6 +151,9 @@ class MySQLAdapter(DatastoreAdapter):
 
     def observer(self, dsn: str) -> DatastoreObserver:
         return MySQLObserver(dsn)
+
+    def onboarding(self) -> OnboardingSignals:
+        return _ONBOARDING
 
     def validate_dsn(self, dsn: str) -> None:
         try:

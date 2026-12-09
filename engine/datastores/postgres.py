@@ -5,13 +5,15 @@ Snapshots are read by engine.observers.postgres.PostgresObserver.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg
 
 from engine.datastores._server import LOOPBACK, ServerInstance, start_server_container, wait_until_ready
-from engine.datastores.base import DatastoreAdapter, DatastoreDsnError, Instance, ProvisionContext
+from engine.datastores._onboarding import SQL_DATASET_PATTERNS
+from engine.datastores.base import DatastoreAdapter, DatastoreDsnError, Instance, OnboardingSignals, ProvisionContext
 from engine.errors import OrchestratorError
 from engine.observers.datastore import DatastoreObserver
 from engine.observers.postgres import PostgresObserver
@@ -30,6 +32,30 @@ _MIN_SERVER_VERSION_NUM = 130000
 
 # What psycopg accepts as a URI; a key=value conninfo string has no scheme.
 _SCHEMES = ("postgresql", "postgres")
+
+_ONBOARDING = OnboardingSignals(
+    dependency_patterns=tuple(
+        re.compile(p)
+        for p in (
+            r"psycopg2?(-binary|-pool|-c)?",
+            r"asyncpg",
+            r"pg8000",
+            r"pg",  # node-postgres, and the Ruby gem
+            r"postgres",  # postgres.js
+            r"pg-promise",
+            r"github\.com/lib/pq",
+            r"github\.com/jackc/pgx(/v\d+)?",
+            r"gorm\.io/driver/postgres",
+        )
+    ),
+    image_patterns=(re.compile(r"(.*/)?(postgres|postgresql|postgis)"),),
+    url_patterns=(re.compile(r"\bpostgres(?:ql)?(?:\+\w+)?://"),),
+    weak_patterns=(re.compile(r"^\s*(?:import|from)\s+(?:psycopg2?|asyncpg)\b", re.MULTILINE),),
+    dataset_patterns=SQL_DATASET_PATTERNS,
+    env_names=("DATABASE_URL", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE"),
+    seed_suffixes=(".sql",),
+    default_seed="seed.sql",
+)
 
 
 class PostgresAdapter(DatastoreAdapter):
@@ -116,6 +142,9 @@ class PostgresAdapter(DatastoreAdapter):
 
     def observer(self, dsn: str) -> DatastoreObserver:
         return PostgresObserver(dsn)
+
+    def onboarding(self) -> OnboardingSignals:
+        return _ONBOARDING
 
     def validate_dsn(self, dsn: str) -> None:
         if "://" not in dsn:

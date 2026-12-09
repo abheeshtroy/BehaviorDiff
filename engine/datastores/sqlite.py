@@ -26,17 +26,27 @@ first), so no app holds the file open across it.
 from __future__ import annotations
 
 import io
+import re
 import tarfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import structlog
 from docker.errors import APIError, DockerException, ImageNotFound
 
 from engine.containers import tail_logs
-from engine.datastores.base import DatastoreAdapter, DatastoreDsnError, Instance, ProvisionContext
+from engine.datastores._onboarding import SQL_DATASET_PATTERNS, literal_hits
+from engine.datastores.base import (
+    DatastoreAdapter,
+    DatastoreDsnError,
+    Instance,
+    LocationHint,
+    OnboardingSignals,
+    ProvisionContext,
+)
 from engine.errors import OrchestratorError
 from engine.observers.datastore import DatastoreObserver
 from engine.observers.sqlite import (
@@ -64,6 +74,39 @@ _SEED_NAME = "behaviordiff-seed.sql"
 
 _READY_TIMEOUT_S = 60.0
 _READY_INTERVAL_S = 0.5
+
+_ONBOARDING = OnboardingSignals(
+    dependency_patterns=tuple(
+        re.compile(p)
+        for p in (
+            r"aiosqlite",
+            r"sqlite3?",  # Node's sqlite and sqlite3, and the Ruby gem sqlite3
+            r"better-sqlite3",
+            r"github\.com/mattn/go-sqlite3",
+            r"modernc\.org/sqlite",
+            r"gorm\.io/driver/sqlite",
+        )
+    ),
+    # SQLite is a library: no server image to find in a compose file.
+    # sqlite:/// with a path; sqlite:// alone is SQLAlchemy's in-memory database.
+    url_patterns=(re.compile(r"\bsqlite(?:\+\w+)?:///"),),
+    # The standard library's module: often a test helper or a cache, not the app's database.
+    weak_patterns=(re.compile(r"^\s*(?:import\s+sqlite3\b|from\s+sqlite3\s+import\b)", re.MULTILINE),),
+    dataset_patterns=SQL_DATASET_PATTERNS,
+    env_names=("DATABASE_URL", "SQLITE_PATH", "DATABASE_PATH"),
+    seed_suffixes=(".sql",),
+    default_seed="seed.sql",
+)
+
+# A database file named by a literal: sqlite3.connect("app.db"), a
+# sqlite:///app.db URL, Go's sql.Open("sqlite3", "app.db"), Node's
+# new Database("app.db").
+_LITERAL_LOCATIONS = (
+    re.compile(r"""\bsqlite3\.connect\s*\(\s*[rbu]?(?P<q>['"])(?P<path>[^'"]*)(?P=q)"""),
+    re.compile(r"""\bsqlite(?:\+\w+)?:///(?P<path>[^'"\s]*)"""),
+    re.compile(r'\bsql\.Open\s*\(\s*"sqlite3?"\s*,\s*"(?P<path>[^"]*)"'),
+    re.compile(r"""\bnew\s+(?:sqlite3\.)?Database\s*\(\s*(?P<q>['"])(?P<path>[^'"]*)(?P=q)"""),
+)
 
 
 @dataclass
@@ -192,6 +235,30 @@ class SqliteAdapter(DatastoreAdapter):
 
     def observer(self, dsn: str) -> DatastoreObserver:
         return SqliteObserver(dsn)
+
+    def onboarding(self) -> OnboardingSignals:
+        return _ONBOARDING
+
+    def location_hints(self, sources: Mapping[str, str]) -> list[LocationHint]:
+        """A database file the code names itself: the engine's file is at SQLITE_PATH, which it never reads there."""
+        hints: list[LocationHint] = []
+        for pattern in _LITERAL_LOCATIONS:
+            for path, line, match in literal_hits(sources, pattern):
+                location = match.group("path")
+                if not location or ":memory:" in location:
+                    continue
+                hints.append(
+                    LocationHint(
+                        file=path,
+                        line=line,
+                        message=(
+                            f"opens the database file {location!r} named in the code; read SQLITE_PATH "
+                            f"(or DATABASE_URL) instead, which the engine sets to each version's own file "
+                            f"({DATABASE_PATH})"
+                        ),
+                    )
+                )
+        return sorted(hints, key=lambda hint: (hint.file, hint.line))
 
     def validate_dsn(self, dsn: str) -> None:
         """Attach mode reads a file on this host: sqlite:////absolute/path/app.db."""
