@@ -1,10 +1,11 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Thirty-nine seeded regressions, thirteen controls, and one calibration case —
+# Forty-three seeded regressions, sixteen controls, and one calibration case —
 # twenty-nine regressions on the Postgres-backed shop-api (case 34 on
-# Postgres 13), two on the MySQL-backed stock-api (case 33 on MariaDB), and
+# Postgres 13), two on the MySQL-backed stock-api (case 33 on MariaDB),
 # eight regressions and three controls on the MongoDB-backed orders-api
-# (cases 38-48, case 48 on MongoDB 7.0). Case numbers are positions in this file: new cases are appended,
+# (cases 38-48, case 48 on MongoDB 7.0), and four regressions and three
+# controls on the SQLite-backed tasks-api (cases 54-60). Case numbers are positions in this file: new cases are appended,
 # never inserted. The calibration case (case 19) has noise no normalize rule
 # covers and sets `requires_measured_suppression: true`: it passes only when
 # calibration measured that noise and suppressed it, and reports a false
@@ -443,4 +444,51 @@ cases:
 
   - manifest: demo/manifests/bench53-checklist-executemany.yaml
     label: "Control: the checklist inserts become one executemany"
+    expected: []
+
+  # -- SQLite: storage classes, JSON columns, journal modes -----------------
+  #
+  # demo/tasks-api-sqlite. Filing a task inserts one row into tasks, under
+  # the seeded Website project; its labels column is declared JSON and holds
+  # the task's tags (in set order) and a touched_at clock. Each note names
+  # the table and changed path.
+
+  - manifest: demo/manifests/bench54-priority-from-query-string.yaml
+    label: "SQLite: a task's priority is stored as text"
+    expected:
+      - surface: database
+        database_type: sqlite
+        type: record_modified  # tasks: priority, int -> text, same digits
+
+  - manifest: demo/manifests/bench55-tag-renamed.yaml
+    label: "SQLite: one tag is renamed inside a JSON column"
+    expected:
+      - surface: database
+        database_type: sqlite
+        type: record_modified  # tasks: labels.tags[*], beside a noisy labels.touched_at
+
+  - manifest: demo/manifests/bench56-task-archives-project.yaml
+    label: "SQLite: filing a task archives its project"
+    expected:
+      - surface: database
+        database_type: sqlite
+        type: record_modified  # projects: archived on the seeded Website row
+
+  - manifest: demo/manifests/bench57-task-inserted-twice.yaml
+    label: "SQLite: a task is inserted twice, each copy with its own clock"
+    expected:
+      - surface: database
+        database_type: sqlite
+        type: record_inserted  # tasks: the second copy only target wrote
+
+  - manifest: demo/manifests/bench58-sqlite-tags-sorted.yaml
+    label: "Control: a task's tags are stored sorted"
+    expected: []
+
+  - manifest: demo/manifests/bench59-wal-journal.yaml
+    label: "Control: the app opens the database in WAL mode"
+    expected: []
+
+  - manifest: demo/manifests/bench60-compact-json.yaml
+    label: "Control: labels are written as compact, key-sorted JSON"
     expected: []

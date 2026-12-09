@@ -9,6 +9,7 @@ checked here rather than discovered when someone triggers a run.
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -70,8 +71,15 @@ def _is_mongo(manifest_path: Path) -> bool:
     return manifest.database is not None and manifest.database.type == "mongodb"
 
 
+def _is_sqlite(manifest_path: Path) -> bool:
+    manifest = load_manifest(manifest_path)
+    return manifest.database is not None and manifest.database.type == "sqlite"
+
+
 def _app_of(manifest_path: Path) -> tuple[tuple, Path]:
     """The scenarios and the repository a manifest's run checks out, by its database type."""
+    if _is_sqlite(manifest_path):
+        return builder.SQLITE_SCENARIOS, builder.DEFAULT_SQLITE_REPO_DIR
     if _is_mysql(manifest_path):
         return builder.MYSQL_SCENARIOS, builder.DEFAULT_MYSQL_REPO_DIR
     if _is_mongo(manifest_path):
@@ -114,6 +122,89 @@ class TestGeneratedMongoRepo:
     def test_mongo_manifests_discover_their_collections(self) -> None:
         manifests = [path for path in sorted(MANIFEST_DIR.glob("*.yaml")) if _is_mongo(path)]
         assert len(manifests) == 11
+        for path in manifests:
+            manifest = load_manifest(path)
+            assert manifest.database.observe_datasets == [], path.name
+            assert "*.created_at" in manifest.normalize.ignore_fields, path.name
+
+
+@pytest.fixture(scope="module")
+def built_sqlite(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The SQLite app's repository, built once into a temporary directory."""
+    repo_dir = tmp_path_factory.mktemp("demo-sqlite") / "repo"
+    builder.build_sqlite(repo_dir)
+    return repo_dir
+
+
+class TestGeneratedSqliteRepo:
+    def test_every_sqlite_scenario_branch_changes_exactly_one_module_its_overlay(self, built_sqlite: Path) -> None:
+        for scenario in builder.SQLITE_SCENARIOS:
+            changed = set(_git(built_sqlite, "diff", "--name-only", f"{builder.BASE_BRANCH}..{scenario.branch}").splitlines())
+            overlay = builder.VARIANTS_DIR / scenario.overlay
+            expected = {str(p.relative_to(overlay)) for p in overlay.rglob("*") if p.is_file()}
+            assert changed == expected, scenario.branch
+            assert len(changed) == 1 and next(iter(changed)).startswith("app/"), scenario.branch
+
+    def test_only_the_archiving_branch_touches_projects(self, built_sqlite: Path) -> None:
+        for scenario in builder.SQLITE_SCENARIOS:
+            changed = _git(built_sqlite, "diff", "--name-only", f"{builder.BASE_BRANCH}..{scenario.branch}").split()
+            assert changed == (["app/projects.py"] if scenario.branch == "bug/task-archives-project" else ["app/tasks.py"])
+
+    def test_the_sqlite_app_is_buildable_from_every_ref(self, built_sqlite: Path) -> None:
+        for ref in (builder.BASE_BRANCH, *(s.branch for s in builder.SQLITE_SCENARIOS)):
+            tracked = set(_git(built_sqlite, "ls-tree", "-r", "--name-only", ref).splitlines())
+            assert {"Dockerfile", "requirements.txt", "seed.sql", "app/main.py"} <= tracked, ref
+
+    def test_the_seed_runs_and_leaves_priority_untyped_and_labels_json(self, built_sqlite: Path) -> None:
+        import sqlite3
+
+        conn = sqlite3.connect(":memory:")
+        conn.executescript((built_sqlite / "seed.sql").read_text())
+        columns = {row[1]: row[2] for row in conn.execute("PRAGMA table_info(tasks)")}
+        assert columns["priority"] == "" and columns["labels"] == "JSON"
+        assert conn.execute("SELECT name, archived FROM projects ORDER BY name").fetchall() == [("Mobile", 0), ("Website", 0)]
+
+    def test_the_duplicated_task_copies_each_read_their_own_clock(
+        self, built_sqlite: Path, tmp_path: Path
+    ) -> None:
+        """Case 57: a retry builds its row afresh, so the copies differ only in their clocks and id."""
+        import json
+        import sqlite3
+
+        branch = "bug/task-inserted-twice"
+        for module in ("app/__init__.py", "app/db.py", "app/projects.py", "app/tasks.py"):
+            target = tmp_path / module
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_git(built_sqlite, "show", f"{branch}:{module}"))
+        database = tmp_path / "tasks.db"
+        seed = sqlite3.connect(database)
+        seed.executescript((built_sqlite / "seed.sql").read_text())
+        seed.close()
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from app.tasks import add_task; "
+                "add_task('3f6c2a10-7b1e-4c55-9d2a-1e8b4f0a6c01', 'Ship it', 2, ['frontend', 'urgent'])",
+            ],
+            cwd=tmp_path,
+            env={"SQLITE_PATH": str(database), "PATH": os.environ.get("PATH", "")},
+            check=True,
+        )
+        conn = sqlite3.connect(database)
+        rows = conn.execute("SELECT id, project_id, title, priority, labels, created_at FROM tasks").fetchall()
+        conn.close()
+        assert len(rows) == 2
+        (id_a, *stable_a, labels_a, created_a), (id_b, *stable_b, labels_b, created_b) = rows
+        assert id_a != id_b and stable_a == stable_b
+        labels_a, labels_b = json.loads(labels_a), json.loads(labels_b)
+        assert labels_a["tags"] == labels_b["tags"]
+        assert labels_a["touched_at"] != labels_b["touched_at"]
+        assert created_a != created_b
+
+    def test_sqlite_manifests_discover_their_tables(self) -> None:
+        manifests = [path for path in sorted(MANIFEST_DIR.glob("*.yaml")) if _is_sqlite(path)]
+        assert len(manifests) == 7
         for path in manifests:
             manifest = load_manifest(path)
             assert manifest.database.observe_datasets == [], path.name
@@ -440,8 +531,8 @@ class TestManifestsMatchTheRepo:
     """The manifests and the generator have to agree, or a run dies at checkout."""
 
     # MySQL manifests run against the MySQL app's repository, MongoDB
-    # manifests against the MongoDB app's; every other manifest runs against
-    # shop-api's.
+    # manifests against the MongoDB app's, SQLite manifests against the SQLite
+    # app's; every other manifest runs against shop-api's.
 
     def test_every_manifest_target_ref_is_a_generated_branch(self, built: tuple[Path, Path]) -> None:
         manifests = sorted(MANIFEST_DIR.glob("*.yaml"))
@@ -469,8 +560,8 @@ class TestManifestsMatchTheRepo:
         }
         for path in sorted(MANIFEST_DIR.glob("*.yaml")):
             manifest = load_manifest(path)
-            if manifest.database is None or _is_mongo(path):
-                continue  # the MongoDB manifests name no datasets; their seed is JSON
+            if manifest.database is None or _is_mongo(path) or _is_sqlite(path):
+                continue  # the MongoDB and SQLite manifests name no datasets
             seed_sql = seeds[_is_mysql(path)]
             for table in manifest.database.observe_datasets:
                 assert f"create table if not exists {table}" in seed_sql, f"{path.name}: {table}"

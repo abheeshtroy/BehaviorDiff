@@ -1,0 +1,35 @@
+# Benchmark regression 57: a task is inserted twice.
+#
+# The target inserts the task again under a second generated id, and each
+# copy reads the clock where it is made, so the copies differ in
+# labels.touched_at (per-run noise calibration measures) and created_at
+# (ignored). Expected: one record_inserted on tasks; base's row pairs with a
+# copy on the stable fields, and the other copy is the insert.
+app:
+  name: tasks-api
+  start: uvicorn app.main:app --host 0.0.0.0 --port 8000
+  port: 8000
+  healthcheck: /health
+  dockerfile: Dockerfile
+
+database:
+  type: sqlite
+  seed: seed.sql
+  # No observe_datasets: every keyed table is discovered.
+
+compare:
+  base_ref: main
+  target_ref: bug/task-inserted-twice
+  repo: ../.demo-repo-sqlite  # relative to this manifest; built by demo/build_demo_repo.py
+
+workflows:
+  - name: file-a-task
+    steps:
+      - method: POST
+        path: /api/projects/3f6c2a10-7b1e-4c55-9d2a-1e8b4f0a6c01/tasks
+        body: {"title": "Ship it", "priority": 2, "tags": ["frontend", "urgent", "release", "qa"]}
+
+normalize:
+  ignore_fields:
+    - "*.created_at"
+    - "headers.date"      # response clock, not behaviour

@@ -22,7 +22,10 @@ benchmark has a case on the other datastore. Its scenarios are MYSQL_SCENARIOS.
 
 And demo/.demo-repo-mongo from demo/orders-api-mongo, a MongoDB-backed orders
 app, for the benchmark's document-store cases. Its scenarios are
-MONGO_SCENARIOS. All four outputs are gitignored.
+MONGO_SCENARIOS.
+
+And demo/.demo-repo-sqlite from demo/tasks-api-sqlite, a SQLite-backed tasks
+app. Its scenarios are SQLITE_SCENARIOS. All five outputs are gitignored.
 """
 
 from __future__ import annotations
@@ -46,6 +49,8 @@ MYSQL_APP_DIR = DEMO_DIR / "stock-api-mysql"
 DEFAULT_MYSQL_REPO_DIR = DEMO_DIR / ".demo-repo-mysql"
 MONGO_APP_DIR = DEMO_DIR / "orders-api-mongo"
 DEFAULT_MONGO_REPO_DIR = DEMO_DIR / ".demo-repo-mongo"
+SQLITE_APP_DIR = DEMO_DIR / "tasks-api-sqlite"
+DEFAULT_SQLITE_REPO_DIR = DEMO_DIR / ".demo-repo-sqlite"
 
 BASE_BRANCH = "main"
 
@@ -520,6 +525,53 @@ MONGO_SCENARIOS = (
 )
 
 
+# The SQLite app's scenarios, benchmark cases 54-60. Overlays are prefixed sqlite-.
+SQLITE_SCENARIOS = (
+    Scenario(
+        branch="bug/priority-from-query-string",
+        overlay="sqlite-bug-priority-from-query-string",
+        subject="tasks: store priority as received",
+        body="Priority can arrive from a query string, so keep the value the client sent.",
+    ),
+    Scenario(
+        branch="bug/tag-renamed",
+        overlay="sqlite-bug-tag-renamed",
+        subject="tasks: call the urgent tag high-priority",
+        body="The board renamed the label; new tasks should use the new name.",
+    ),
+    Scenario(
+        branch="bug/task-archives-project",
+        overlay="sqlite-bug-task-archives-project",
+        subject="projects: mark a project planned once work is filed under it",
+        body="Planning is done when the first task lands.",
+    ),
+    Scenario(
+        branch="bug/task-inserted-twice",
+        overlay="sqlite-bug-task-inserted-twice",
+        subject="tasks: retry the insert once",
+        body="A busy database file occasionally drops the first write.",
+    ),
+    Scenario(
+        branch="noop/tags-sorted",
+        overlay="sqlite-noop-tags-sorted",
+        subject="tasks: store tags sorted",
+        body="Each tag still appears once; only the stored order becomes stable.",
+    ),
+    Scenario(
+        branch="noop/wal-journal",
+        overlay="sqlite-noop-wal-journal",
+        subject="tasks: open the database in WAL mode",
+        body="Readers stop waiting on writers. No behaviour change.",
+    ),
+    Scenario(
+        branch="noop/compact-json",
+        overlay="sqlite-noop-compact-json",
+        subject="tasks: write labels as compact, key-sorted JSON",
+        body="Same labels, fewer bytes. No behaviour change.",
+    ),
+)
+
+
 class DemoRepoError(Exception):
     """Raised when the demo repository cannot be built."""
 
@@ -534,12 +586,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mongo-repo-dir", type=Path, default=DEFAULT_MONGO_REPO_DIR, help="where to write the MongoDB app's repository"
     )
+    parser.add_argument(
+        "--sqlite-repo-dir", type=Path, default=DEFAULT_SQLITE_REPO_DIR, help="where to write the SQLite app's repository"
+    )
     args = parser.parse_args(argv)
 
     try:
         build(args.repo_dir, args.build_dir)
         build_mysql(args.mysql_repo_dir)
         build_mongo(args.mongo_repo_dir)
+        build_sqlite(args.sqlite_repo_dir)
     except DemoRepoError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -555,6 +611,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nBuilt {_display(args.mongo_repo_dir)} with {len(MONGO_SCENARIOS) + 1} refs:")
     print(f"  {BASE_BRANCH}")
     for scenario in MONGO_SCENARIOS:
+        print(f"  {scenario.branch}")
+    print(f"\nBuilt {_display(args.sqlite_repo_dir)} with {len(SQLITE_SCENARIOS) + 1} refs:")
+    print(f"  {BASE_BRANCH}")
+    for scenario in SQLITE_SCENARIOS:
         print(f"  {scenario.branch}")
     print("\nThe scenario manifests in demo/manifests/ point at it. Run one with:")
     print("  python cli.py demo/manifests/scenario1-checkout-validation.yaml")
@@ -587,6 +647,11 @@ def build_mysql(repo_dir: Path) -> None:
 def build_mongo(repo_dir: Path) -> None:
     """Create the MongoDB app's repository, replacing any existing one. Engine-only, like the MySQL app."""
     _build_repo(MONGO_APP_DIR, MONGO_SCENARIOS, repo_dir)
+
+
+def build_sqlite(repo_dir: Path) -> None:
+    """Create the SQLite app's repository, replacing any existing one. Engine-only, like the MySQL app."""
+    _build_repo(SQLITE_APP_DIR, SQLITE_SCENARIOS, repo_dir)
 
 
 def _build_repo(app_dir: Path, scenarios: tuple[Scenario, ...], repo_dir: Path) -> None:
