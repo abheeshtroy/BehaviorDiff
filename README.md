@@ -562,6 +562,19 @@ workflow and fails with that reason if it doesn't. The SQLite library that
 reads the file is the reader's, so the run records its version in metadata
 (`database_version`, e.g. `3.49.2`) and the report shows it after the image.
 
+**The reader's SQLite and the app's.** The app writes the file with its own
+SQLite library (its language runtime's or its driver's), and the reader opens
+it with the reader image's. SQLite's file format is backward compatible, so a
+reader on a newer SQLite opens a file written by an older one: the default
+reader is new enough for nearly every app. The other way round is the rare
+case: an app on a newer SQLite than the reader that uses a feature the
+reader's version doesn't know (a newer schema construct, say) can write a file
+the reader can't open. The run then fails loudly with SQLite's own message
+naming the file, rather than reading it partially. To fix it, set
+`database.image` to a reader image with a newer SQLite (any image with
+`python3` and its `sqlite3` module); the report's `database_version` shows the
+reader's version, for comparing with the app's.
+
 **Seed format.** `database.seed` is a SQL script, run once with `sqlite3`'s
 `executescript` on a new `/data/app.db` before the app starts. An error
 anywhere in it fails the run.
