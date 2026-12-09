@@ -1,7 +1,7 @@
 # The benchmark: what each seeded regression should make the engine report.
 #
-# Thirty-six seeded regressions, eleven controls, and one calibration case —
-# twenty-six regressions on the Postgres-backed shop-api (case 34 on
+# Thirty-seven seeded regressions, twelve controls, and one calibration case —
+# twenty-seven regressions on the Postgres-backed shop-api (case 34 on
 # Postgres 13), two on the MySQL-backed stock-api (case 33 on MariaDB), and
 # eight regressions and three controls on the MongoDB-backed orders-api
 # (cases 38-48, case 48 on MongoDB 7.0). Case numbers are positions in this file: new cases are appended,
@@ -405,3 +405,20 @@ cases:
       - surface: database
         database_type: mongodb
         type: record_modified  # as case 40
+
+  # -- Duplicated inserts beside per-run noise ------------------------------
+  #
+  # shop-api's notes table: each note carries noted_at, a clock no ignore
+  # rule names, so a duplicated row never matches base's exactly.
+
+  # One note becomes two copies: base's note pairs with either copy.
+  - manifest: demo/manifests/bench49-note-inserted-twice.yaml
+    label: "Postgres: a cart note is inserted twice"
+    expected:
+      - surface: database
+        database_type: postgres
+        type: record_inserted  # notes: the second copy only target wrote
+
+  - manifest: demo/manifests/bench50-note-insert-helper.yaml
+    label: "Control: the notes INSERT is extracted into a helper"
+    expected: []
