@@ -19,6 +19,7 @@ import yaml
 from structlog.testing import capture_logs
 
 from ai.manifest_gen import (
+    MAX_ROUTE_SOURCE_BYTES,
     ManifestGenerationError,
     RepoContext,
     generate_manifest,
@@ -188,13 +189,59 @@ def test_scan_repo_excludes_files_without_routes_from_source(tmp_path: Path):
     assert "app/models.py" not in context.route_source_files
 
 
-def test_scan_repo_caps_route_source_files_at_five(tmp_path: Path):
-    for i in range(8):
-        _write(tmp_path, f"routes/r{i}.py", f'@app.get("/r{i}")\ndef r{i}(): ...\n')
+def test_scan_repo_sends_every_route_file_that_fits_the_budget(tmp_path: Path):
+    for i in range(12):
+        _write(tmp_path, f"routes/r{i:02d}.py", f'@app.get("/r{i}")\ndef r{i}(): ...\n')
 
     context = scan_repo(str(tmp_path))
 
-    assert len(context.route_source_files) == 5
+    assert list(context.route_source_files) == [f"routes/r{i:02d}.py" for i in range(12)]
+    assert context.route_source_omitted == {}
+
+
+def _padded_route_file(decorator: str) -> str:
+    """A route file of about a fifth of the byte budget: four fit, five don't."""
+    line = "# " + "x" * 47 + "\n"
+    lines = MAX_ROUTE_SOURCE_BYTES // 5 // len(line)
+    return f"{decorator}\ndef handler(): ...\n" + line * lines
+
+
+def test_scan_repo_over_budget_sends_body_taking_files_first(tmp_path: Path):
+    # Alphabetically the GET-only files come first; the budget fits four files.
+    for name in ("a_list", "b_show", "c_search", "d_export", "e_stats", "f_feed"):
+        _write(tmp_path, f"app/{name}.py", _padded_route_file(f'@app.get("/{name}")'))
+    body = {"g_create": "post", "h_replace": "put", "i_edit": "patch", "j_add": "post", "k_tag": "post", "l_move": "put"}
+    for name, method in body.items():
+        _write(tmp_path, f"app/{name}.py", _padded_route_file(f'@app.{method}("/{name}")'))
+
+    context = scan_repo(str(tmp_path))
+
+    assert list(context.route_source_files) == ["app/g_create.py", "app/h_replace.py", "app/i_edit.py", "app/j_add.py"]
+    assert sum(len(s.encode()) for s in context.route_source_files.values()) <= MAX_ROUTE_SOURCE_BYTES
+    assert context.route_source_omitted == {
+        "app/a_list.py": ["GET /a_list"],
+        "app/b_show.py": ["GET /b_show"],
+        "app/c_search.py": ["GET /c_search"],
+        "app/d_export.py": ["GET /d_export"],
+        "app/e_stats.py": ["GET /e_stats"],
+        "app/f_feed.py": ["GET /f_feed"],
+        "app/k_tag.py": ["POST /k_tag"],
+        "app/l_move.py": ["PUT /l_move"],
+    }
+
+
+def test_a_file_too_big_for_what_is_left_does_not_stop_smaller_ones(tmp_path: Path):
+    _write(tmp_path, "app/a.py", _padded_route_file('@app.post("/a")'))
+    _write(tmp_path, "app/b.py", _padded_route_file('@app.post("/b")'))
+    _write(tmp_path, "app/c.py", _padded_route_file('@app.post("/c")'))
+    _write(tmp_path, "app/d.py", _padded_route_file('@app.post("/d")'))
+    _write(tmp_path, "app/e.py", _padded_route_file('@app.post("/e")'))
+    _write(tmp_path, "app/f.py", '@app.get("/f")\ndef f(): ...\n')
+
+    context = scan_repo(str(tmp_path))
+
+    assert list(context.route_source_omitted) == ["app/e.py"]
+    assert "app/f.py" in context.route_source_files
 
 
 def test_scan_repo_truncates_source_over_500_lines(tmp_path: Path):

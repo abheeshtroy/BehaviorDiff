@@ -366,6 +366,12 @@ def _print_scan(context, repo_path: Path) -> None:
     print(f"    Routes:      {len(context.routes)}")
     for route in context.routes:
         print(f"      {route}")
+    route_files = len(context.route_source_files) + len(context.route_source_omitted)
+    if route_files:
+        line = f"    Source sent: {len(context.route_source_files)} of {route_files} route files"
+        if context.route_source_omitted:
+            line += f"; left out: {', '.join(context.route_source_omitted)}"
+        print(line)
 
     decision = context.database
     if decision.type is not None:
