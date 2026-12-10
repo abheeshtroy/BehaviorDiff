@@ -348,6 +348,10 @@ def _run_init(args) -> int:
             + "\n".join(f"    {line}" for line in problem[1].splitlines()),
             file=sys.stderr,
         )
+        # The file is written for the user to fix, but the run did not produce
+        # a usable manifest: a script that runs --init and then a comparison
+        # must stop here rather than carry on with a broken one.
+        return 1
     print("  Review it before running — the workflows and observed tables are proposals.\n")
     return 0
 

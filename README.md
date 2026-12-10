@@ -136,6 +136,11 @@ start (its first 200 lines or 16 KB, whichever is smaller, with a note when
 that cuts it short) and is told to use values that exist in it, real SKUs and
 ids, instead of placeholders.
 
+If the generated manifest does not validate (a path in JSONPath rather than
+the engine's syntax, say), `--init` still writes it for you to fix, prints the
+validation error, and exits 1, so a script that runs `--init` and then a
+comparison stops there.
+
 **What you must check.** Read every `# TODO:` line. Besides the ones above:
 
 - code that chooses its own database location instead of reading the engine's
