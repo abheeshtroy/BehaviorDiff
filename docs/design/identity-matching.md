@@ -278,10 +278,6 @@ These come from information the engine doesn't have, not from shortcuts.
 - Header values that contain IDs. Headers still rely on rules and calibration.
 - Unordered lists nested inside items that are themselves matched as a bag
   compare in order.
-- `items_unpaired` is raised for database records, outbound calls and the
-  unordered lists of response bodies. An unordered list inside a database
-  record, whose elements end unpaired on both sides, is reported as elements
-  added and removed without the notice.
 
 ## Where it lives
 
@@ -306,7 +302,11 @@ name what they concern in `ComparisonResult.notice_subjects`:
 `unobserved_database_written` (another database the app wrote to), and
 `items_unpaired` names each group left with unpaired items on both sides,
 with its counts (`database notes inserted (base 3, target 3)`), or the
-calibration version and group where it happened between runs.
+calibration version and group where it happened between runs. A group is
+a dataset's records of one kind, an endpoint's outbound calls, or an unordered
+list: in a response body (`http checkout[2] body.items[*] (base 2, target 2)`)
+or inside a dataset's records, counted over the records of one kind
+(`database carts inserted items[*] (base 2, target 2)`).
 
 ## How this is tested
 

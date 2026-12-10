@@ -78,6 +78,10 @@ NOTICE_UNKEYED_DATASET = "unkeyed_dataset"
 NOTICE_UNOBSERVED_VIEW = "unobserved_view"
 # Values in a JSON-declared column that are not JSON: compared as text.
 NOTICE_JSON_UNPARSED = "json_unparsed"
+# In the comparison run, no observed dataset changed in either version: the
+# workflows only read, or the app writes to a database the run doesn't
+# observe. Informational, never a finding.
+NOTICE_DATABASE_UNTOUCHED = "database_untouched"
 
 # What each notice means, for a person reading the run.
 NOTICE_MESSAGES: dict[str, str] = {
@@ -115,6 +119,11 @@ NOTICE_MESSAGES: dict[str, str] = {
     NOTICE_UNOBSERVED_VIEW: (
         "The database holds views, which are not observed: a change behind them shows only through "
         "the tables they read from, if those are observed."
+    ),
+    NOTICE_DATABASE_UNTOUCHED: (
+        "No workflow changed the observed database: every observed dataset held the same records "
+        "before and after the workflows, in both versions. If the app writes data, check that it "
+        "uses the connection the engine gives it."
     ),
     NOTICE_JSON_UNPARSED: (
         "Some values in columns declared JSON are not valid JSON, so they were compared as text: "

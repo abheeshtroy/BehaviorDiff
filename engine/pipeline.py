@@ -62,13 +62,13 @@ from ai.workflow_gen import (
     generate_workflows,
 )
 from engine.calibration import CalibrationSamples, MeasuredInstability
-from engine.comparator import NOTICE_DATASET_NEVER_SEEN, NOTICE_UNKEYED_DATASET, compare
+from engine.comparator import NOTICE_DATABASE_UNTOUCHED, NOTICE_DATASET_NEVER_SEEN, NOTICE_UNKEYED_DATASET, compare
 from engine.datastores.base import DatastoreAdapter
 from engine.datastores.registry import get_adapter
 from engine.manifest import Manifest, NormalizeConfig
 from engine.matching import document_identifiers, fixed_from_identifiers
 from engine.observers.http import HttpObservation, HttpObserver
-from engine.observers.datastore import DatastoreObserver, DBDiff, Snapshot
+from engine.observers.datastore import DatastoreObserver, DBDiff, Snapshot, UnobservableDatasetError
 from engine.observers.proxy import OutboundCall, OutboundCallDiff, ProxyObserver, call_items
 from engine.orchestrator import Orchestrator, OrchestratorError, RunHandles
 from engine.runner import RunnerError, WorkflowResult, run_workflows
@@ -335,6 +335,12 @@ def run_pipeline(
             base_delta = DatastoreObserver.diff(base_db_before, base_db_after)
             target_delta = DatastoreObserver.diff(target_db_before, target_db_after)
             run_notices = _database_notices(db, handles, seen_datasets | _named_datasets_present(db, handles))
+            if _untouched(base_delta) and _untouched(target_delta):
+                hint = db.adapter.connection_hint() if orchestrator is not None else (
+                    "check that --base-db-dsn and --target-db-dsn name the databases the running versions write to"
+                )
+                log.info("database_untouched", hint=hint)
+                run_notices[NOTICE_DATABASE_UNTOUCHED] = {hint}
             assert handles.base_database_dsn is not None
             database_version = db.adapter.database_version(handles.base_database_dsn)
         observed_runs.append(
@@ -676,6 +682,11 @@ def _database_notices(db: _DatabaseObservation, handles: RunHandles, seen: set[s
     return notices
 
 
+def _untouched(delta: DBDiff) -> bool:
+    """Whether a version's comparison-run delta holds no change in any observed dataset."""
+    return not any(d.inserted or d.deleted or d.modified for d in delta.datasets.values())
+
+
 def _observe_once(
     manifest: Manifest,
     handles: RunHandles,
@@ -791,7 +802,8 @@ def _error_event(exc: Exception) -> RunEvent:
 
     The exception object rides along under a local-only key so an in-process
     caller can decide what to do with it — the CLI re-raises anything that
-    isn't an OrchestratorError or RunnerError rather than swallowing a bug.
+    isn't an OrchestratorError, RunnerError or UnobservableDatasetError (a
+    manifest naming a dataset that can't be observed) rather than swallowing a bug.
     """
     return _event(
         "error",
@@ -799,7 +811,7 @@ def _error_event(exc: Exception) -> RunEvent:
         {
             "error": str(exc),
             "error_type": type(exc).__name__,
-            "expected": isinstance(exc, (OrchestratorError, RunnerError)),
+            "expected": isinstance(exc, (OrchestratorError, RunnerError, UnobservableDatasetError)),
             "exception": exc,
         },
     )

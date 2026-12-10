@@ -434,3 +434,71 @@ def test_ignore_record_order_still_loads_but_warns_that_it_does_nothing() -> Non
     with capture_logs() as quiet:
         NormalizeConfig()
     assert not quiet
+
+
+# -- field-path syntax: the engine's dotted star form only ---------------------------------
+
+
+def _with_paths(where: str, path: str) -> dict[str, Any]:
+    data = _valid_manifest_dict()
+    if where == "database.unordered_lists":
+        data["database"]["unordered_lists"] = {"orders": [path]}
+    else:
+        data.setdefault("normalize", {})[where] = [path]
+    return data
+
+
+PATH_FIELDS = ["ignore_fields", "uuid_fields", "unordered_lists", "database.unordered_lists"]
+
+
+@pytest.mark.parametrize("where", PATH_FIELDS)
+@pytest.mark.parametrize(
+    ("path", "problem", "corrected"),
+    [
+        ("$.lines", "is JSONPath", "lines"),
+        ("$.lines[*].codes", "is JSONPath", "lines[*].codes"),
+        ("$[*].id", "is JSONPath", "[*].id"),
+        ("$..created_at", "is JSONPath", "*.created_at"),
+        ("meta->tags", "uses a SQL JSON operator", "meta.tags"),
+        ("meta->>'tags'", "uses a SQL JSON operator", "meta.tags"),
+        ("meta -> 'a' ->> 'b'", "uses a SQL JSON operator", "meta.a.b"),
+        ("meta..tags", "has an empty segment", "meta.tags"),
+        (".tags", "has an empty segment", "tags"),
+        ("tags.", "has an empty segment", "tags"),
+    ],
+)
+def test_a_path_not_in_the_engine_s_syntax_is_refused_with_the_corrected_form(
+    where: str, path: str, problem: str, corrected: str
+) -> None:
+    with pytest.raises(ManifestError) as exc:
+        parse_manifest(_with_paths(where, path))
+    message = str(exc.value)
+    assert where in message
+    assert f"{path!r} {problem}" in message
+    assert f'use "{corrected}"' in message
+
+
+@pytest.mark.parametrize("where", PATH_FIELDS)
+def test_jsonpath_for_the_whole_document_is_refused(where: str) -> None:
+    with pytest.raises(ManifestError, match=r"'\$' is JSONPath.*the whole document has no path"):
+        parse_manifest(_with_paths(where, "$"))
+
+
+@pytest.mark.parametrize("where", PATH_FIELDS)
+@pytest.mark.parametrize("path", ["*.created_at", "order_id", "items[*].sku", "meta.tags", "[*].id", "data.items[0].x"])
+def test_paths_in_the_engine_s_syntax_are_accepted(where: str, path: str) -> None:
+    parse_manifest(_with_paths(where, path))
+
+
+def test_every_manifest_in_demo_and_examples_still_parses() -> None:
+    root = Path(__file__).resolve().parent.parent
+    manifests = [
+        path
+        for folder in ("demo", "examples")
+        for pattern in ("*.yaml", "*.yml")
+        for path in sorted((root / folder).rglob(pattern))
+        if "node_modules" not in path.parts and "\nworkflows:" in path.read_text()
+    ]
+    assert len(manifests) > 50
+    for path in manifests:
+        load_manifest(path)

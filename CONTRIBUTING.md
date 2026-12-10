@@ -51,6 +51,7 @@ Optional hooks, each with a default an adapter that has no use for it leaves alo
 | `run_notices(dsn)` | `{}` | What the database holds that the run did not observe, as notice code -> names, called for each version after the comparison run's workflows. Each code needs words in `NOTICE_MESSAGES` (`engine/comparator.py`) and `NOTICE_TEXT` (`web/frontend/src/lib/notices.js`). MongoDB reports views and time-series collections (`unobserved_collection`) and other databases holding data (`unobserved_database_written`); SQLite reports views (`unobserved_view`) and JSON-column values that don't parse (`json_unparsed`). |
 | `onboarding()` | no signals | How `behaviordiff --init` recognizes an app that uses this database (see "Onboarding" below). Without it the adapter is never detected, though a hand-written manifest can still name it. |
 | `location_hints(sources)` | `[]` | Code that picks its own database location instead of reading the engine's env vars, as `LocationHint(file, line, message, database_name)`; `--init` writes each as a TODO. |
+| `connection_hint()` | generic advice | One line naming how the app must reach the database the engine provisions (the env vars `app_environment` sets), shown in the `database_untouched` notice when no workflow changed the observed database in either version. SQLite says to open `SQLITE_PATH`, not a path in the app's own code. |
 | `database_version(dsn)` | `None` | The version of the database software that read the dsn, recorded as the run's `database_version` and shown in the report after the image. For a database the image name doesn't settle: SQLite is a library, so its version is the reader's. |
 
 #### Onboarding
@@ -103,7 +104,10 @@ per version can reuse `engine/datastores/_server.py` (`start_server_container`,
    - Fetch every record as a dict, with dataset names quoted by the engine's
      own identifier rules. Never splice a raw name into a query.
    - Raise a subclass of `DatastoreObserverError` with context on any driver
-     error, or when a dataset has no key.
+     error. When a dataset the manifest names can't be observed as it is (no
+     key, a view, missing), raise `UnobservableDatasetError` naming it and
+     what to change: the run then ends with the CLI's `Error: ...` line and
+     exit code 2, not a traceback.
    - `list_datasets()` returns every user dataset (no views) in the same scope
      `snapshot()` resolves names in, sorted, keeping the engine's system
      catalogs out. This is what a manifest that omits `observe_datasets`

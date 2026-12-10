@@ -131,7 +131,15 @@ The code also sets `database.seed` (a seed file in the database's format,
 `seed.sql` / `seed.json` with a TODO to create it) and, for MongoDB,
 `database.name` when the code uses a literal database name (`client["shop"]`).
 The model proposes the workflows, `observe_datasets` (from the tables or
-collections the scan found) and `normalize`.
+collections the scan found) and `normalize`. It sees the chosen seed file's
+start (its first 200 lines or 16 KB, whichever is smaller, with a note when
+that cuts it short) and is told to use values that exist in it, real SKUs and
+ids, instead of placeholders.
+
+If the generated manifest does not validate (a path in JSONPath rather than
+the engine's syntax, say), `--init` still writes it for you to fix, prints the
+validation error, and exits 1, so a script that runs `--init` and then a
+comparison stops there.
 
 **What you must check.** Read every `# TODO:` line. Besides the ones above:
 
@@ -331,7 +339,7 @@ user table in the connected database/schema is observed — base tables only, no
 views, nothing from the system catalogs, each version discovering its own. A
 discovered table without a primary key is skipped with a warning, since records
 are matched by key; a table you list explicitly without one still fails the
-run. Observing everything reads every row of every table on each snapshot, so
+run, with an error naming the table and asking for a primary key (exit code 2). Observing everything reads every row of every table on each snapshot, so
 on a large schema, list the tables that matter.
 Before each after-snapshot the observed datasets are read until two consecutive
 reads match, so writes an app makes after it has answered (a background task, a
@@ -340,6 +348,12 @@ the wait between reads and `database.settle_timeout` (default `5` s) caps it,
 logging a warning if the datasets never went quiet; `settle_timeout: 0` takes a
 single snapshot. A write delayed by longer than one interval after the previous
 change is not waited for.
+If, in the comparison run, every observed dataset holds the same records before
+and after the workflows in both versions, the run carries a `database_untouched`
+notice: no workflow changed the observed database. That is expected when the
+workflows only read; if the app writes data, check that it uses the connection
+the engine gives it (the notice names it: for SQLite, the file at `SQLITE_PATH`,
+not a path in the app's own code). It is informational, never a finding.
 Capture selectors must name a response-body field, such as `$.cart_id`; whole-response
 selectors `$` and `$.` are not supported.
 
@@ -556,6 +570,19 @@ workflow and fails with that reason if it doesn't. The SQLite library that
 reads the file is the reader's, so the run records its version in metadata
 (`database_version`, e.g. `3.49.2`) and the report shows it after the image.
 
+**The reader's SQLite and the app's.** The app writes the file with its own
+SQLite library (its language runtime's or its driver's), and the reader opens
+it with the reader image's. SQLite's file format is backward compatible, so a
+reader on a newer SQLite opens a file written by an older one: the default
+reader is new enough for nearly every app. The other way round is the rare
+case: an app on a newer SQLite than the reader that uses a feature the
+reader's version doesn't know (a newer schema construct, say) can write a file
+the reader can't open. The run then fails loudly with SQLite's own message
+naming the file, rather than reading it partially. To fix it, set
+`database.image` to a reader image with a newer SQLite (any image with
+`python3` and its `sqlite3` module); the report's `database_version` shows the
+reader's version, for comparing with the app's.
+
 **Seed format.** `database.seed` is a SQL script, run once with `sqlite3`'s
 `executescript` on a new `/data/app.db` before the app starts. An error
 anywhere in it fails the run.
@@ -696,6 +723,7 @@ manifest is one of the demo ones, and otherwise just doesn't draw those views.
 - `uuid_fields` declares identifier fields, including ones whose values don't look like UUIDs (`ord_8f3k2`). Values that look like UUIDs are identifiers wherever they sit.
 - `unordered_lists` declares response lists whose order means nothing (body-relative, star form: `orders`, `data.items[*].tags`); their elements are matched as a bag. Calibration finds such lists on its own when their order varies across runs. An ordered list whose contents are the same but reordered is reported as `list order (orders)`.
 - `database.unordered_lists` is the same for lists inside database records: a mapping of dataset name to record-relative, star-form paths (`cart_meta: ["meta.tags"]`), always matched as a bag. Calibration finds such record lists on its own; declare the ones it can't see vary (with `calibration_runs: 1`, say). Datasets named here must be in `observe_datasets` when that is set.
+- **Path syntax.** `ignore_fields`, `uuid_fields`, `normalize.unordered_lists` and `database.unordered_lists` take the engine's own dotted star form, relative to the document (a response body, a record): key names joined by `.`, `[*]` for every element of a list, `*` for any run of characters (`*.created_at`, `items[*].sku`, `meta.tags`). JSONPath (`$.lines`), SQL JSON operators (`meta->tags`, `meta->>'tags'`) and empty segments (`meta..tags`) are refused when the manifest loads, with the corrected form (`lines`, `meta.tags`). Only a step's `capture` selectors are JSONPath.
 - `ignore_record_order` is deprecated: records are always matched by identity, so it has no effect. It is still accepted, with a warning.
 
 **Guarantees and limits.** If nothing is reported, there is a one-to-one mapping between generated IDs under which every observed item is identical. When behavior is the same, nothing is reported whenever matching completes; on huge, highly symmetric structures the bounded search can give up, and the run then carries a `matching_inconclusive` notice. With calibration off and no database observed, a reference to an existing record can't be told apart from a fresh ID, and the run carries an `identity_unclassified` notice. A list whose order happens to repeat across calibration runs is treated as ordered: declare it in `normalize.unordered_lists` or `database.unordered_lists`. Each surface is its own identity scope, and header values are compared by value. Details in [docs/design/identity-matching.md](docs/design/identity-matching.md).

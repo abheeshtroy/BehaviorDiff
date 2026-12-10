@@ -140,6 +140,39 @@ def test_init_writes_generated_yaml_when_the_manifest_exists(
     assert "already exists" in capsys.readouterr().out
 
 
+def test_init_tells_the_user_to_fix_a_manifest_that_does_not_validate(
+    repo: Path, monkeypatch, with_api_key, capsys
+):
+    reply = GENERATED + "\nnormalize:\n  unordered_lists:\n    - $.lines\n"
+    stub = _StubClient(text=reply)
+    with _patch_client(stub):
+        code = _run(monkeypatch, "--init", str(repo))
+
+    # Written for the user to fix, but exit 1: a script running --init then a
+    # comparison must not carry on with a broken manifest.
+    assert code == 1
+    assert "$.lines" in (repo / "behaviordiff.yaml").read_text()  # written for the user to fix
+    err = capsys.readouterr().err
+    assert "does not validate yet. Fix behaviordiff.yaml before running" in err
+    assert "'$.lines' is JSONPath" in err
+    assert 'use "lines"' in err
+
+
+def test_init_says_nothing_about_fixing_a_manifest_that_validates(repo: Path, monkeypatch, with_api_key, capsys):
+    with _patch_client(_StubClient(text=GENERATED)):
+        code = _run(monkeypatch, "--init", str(repo))
+    assert code == 0
+    assert "does not validate" not in capsys.readouterr().err
+
+
+def test_init_exits_1_when_the_reply_is_not_even_yaml(repo: Path, monkeypatch, with_api_key, capsys):
+    with _patch_client(_StubClient(text="app: [unclosed\n  - nope\n")):
+        code = _run(monkeypatch, "--init", str(repo))
+    assert code == 1
+    assert (repo / "behaviordiff.yaml").exists()
+    assert "does not validate yet" in capsys.readouterr().err
+
+
 def test_init_without_api_key_exits_with_an_error(repo: Path, monkeypatch, capsys):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 

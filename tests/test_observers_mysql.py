@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from engine.observers import mysql as mysql_module
-from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot
+from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot, UnobservableDatasetError
 from engine.observers.mysql import MySQLObserver, MySQLObserverError, parse_dsn, quote_identifier
 
 DSN = "mysql://behaviordiff:secret@localhost:33306/shop"
@@ -65,10 +65,24 @@ def test_composite_primary_key_keeps_ordinal_order(monkeypatch: pytest.MonkeyPat
     assert snapshot.key_fields == {"cart_items": ["cart_id", "sku"]}
 
 
-def test_snapshot_raises_when_table_has_no_primary_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mysql_module.pymysql, "connect", MagicMock(return_value=_mock_conn(_mock_cursor([]))))
+@pytest.mark.parametrize(
+    ("table_type", "message"),
+    [
+        ({"TABLE_TYPE": "BASE TABLE"}, r"table 'orders' has no primary key.*Add a primary key to 'orders'"),
+        ({"TABLE_TYPE": "VIEW"}, r"'orders' is a view, not a table.*Remove it from observe_datasets"),
+        (None, r"table 'orders' does not exist in the database"),
+    ],
+)
+def test_snapshot_refuses_a_named_table_without_a_primary_key(
+    monkeypatch: pytest.MonkeyPatch, table_type: dict[str, str] | None, message: str
+) -> None:
+    type_cursor = _mock_cursor([])
+    type_cursor.fetchone.return_value = table_type
+    monkeypatch.setattr(
+        mysql_module.pymysql, "connect", MagicMock(return_value=_mock_conn(_mock_cursor([]), type_cursor))
+    )
 
-    with pytest.raises(MySQLObserverError, match="no primary key"):
+    with pytest.raises(UnobservableDatasetError, match=message):
         MySQLObserver(DSN).snapshot(["orders"])
 
 

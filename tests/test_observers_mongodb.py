@@ -29,7 +29,7 @@ from engine.datastores.mongodb import MongoAdapter, MongoInstance, load_seed, se
 from engine.errors import OrchestratorError
 from engine.identity import Identity, Overlay, diff_paths, kind_of, same_value, strictly_equal
 from engine.manifest import NormalizeConfig
-from engine.observers.datastore import DatastoreObserver, Snapshot
+from engine.observers.datastore import DatastoreObserver, Snapshot, UnobservableDatasetError
 from engine.observers.mongodb import MongoObserver, MongoObserverError, ObjectIdStr, UuidStr, convert, parse_dsn
 
 HEX = "64b000000000000000000001"
@@ -340,7 +340,7 @@ def test_run_notices_name_views_and_other_databases_holding_data(monkeypatch) ->
         "unobserved_collection": ["metrics (timeseries)", "order_totals (view)"],
         "unobserved_database_written": ["shop"],
     }
-    with pytest.raises(MongoObserverError, match="'order_totals' is a view"):
+    with pytest.raises(UnobservableDatasetError, match="'order_totals' is a view"):
         observer.snapshot(["order_totals"])
 
 

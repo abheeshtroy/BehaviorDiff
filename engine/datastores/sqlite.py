@@ -233,6 +233,9 @@ class SqliteAdapter(DatastoreAdapter):
     def host_dsn(self, instance: Instance) -> str:
         return f"{DOCKER_SCHEME}{_instance(instance).reader.name}{DATABASE_PATH}"
 
+    def connection_hint(self) -> str:
+        return "open the file at SQLITE_PATH (also in DATABASE_PATH and DATABASE_URL), not a path in the app's own code"
+
     def observer(self, dsn: str) -> DatastoreObserver:
         return SqliteObserver(dsn)
 

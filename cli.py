@@ -12,7 +12,7 @@ import structlog
 
 from ai.classifier import ClassificationResult
 from ai.intent import ChangeIntent
-from ai.manifest_gen import ManifestGenerationError, generate_manifest, scan_repo
+from ai.manifest_gen import ManifestGenerationError, generate_manifest, manifest_problem, scan_repo
 from ai.workflow_gen import WorkflowProposal
 from engine.comparator import NOTICE_MESSAGES, NoiseSummary
 from engine.datastores.base import DatastoreDsnError
@@ -341,6 +341,17 @@ def _run_init(args) -> int:
         return 2
 
     print(f"\n  Wrote {out_path}")
+    problem = manifest_problem(manifest_yaml)
+    if problem is not None:
+        print(
+            f"\n  The generated manifest does not validate yet. Fix {out_path.name} before running:\n"
+            + "\n".join(f"    {line}" for line in problem[1].splitlines()),
+            file=sys.stderr,
+        )
+        # The file is written for the user to fix, but the run did not produce
+        # a usable manifest: a script that runs --init and then a comparison
+        # must stop here rather than carry on with a broken one.
+        return 1
     print("  Review it before running — the workflows and observed tables are proposals.\n")
     return 0
 
@@ -360,6 +371,9 @@ def _print_scan(context, repo_path: Path) -> None:
     if decision.type is not None:
         how = "" if decision.confirmed else " (weak evidence: confirm it)"
         print(f"    Database:    {decision.type}{how}, seed {decision.seed}")
+        if context.seed_excerpt is not None:
+            sent = len(context.seed_excerpt.splitlines())
+            print(f"    Seed sent:   {sent} line(s){' (truncated)' if context.seed_truncated else ''}")
     else:
         print("    Database:    none decided")
     for candidate in decision.candidates:

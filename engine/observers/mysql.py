@@ -16,7 +16,13 @@ import pymysql
 import pymysql.cursors
 import structlog
 
-from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot
+from engine.observers.datastore import (
+    DatastoreObserver,
+    DatastoreObserverError,
+    Snapshot,
+    UnobservableDatasetError,
+    unobservable_table,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -75,9 +81,7 @@ class MySQLObserver(DatastoreObserver):
                 for table in datasets:
                     fields = self._key_fields(conn, table)
                     if not fields:
-                        raise MySQLObserverError(
-                            f"table {table!r} has no primary key; row-by-row diffing requires one"
-                        )
+                        raise self._unobservable(conn, table)
                     key_fields[table] = fields
                     records[table] = self._fetch_records(conn, table)
         except pymysql.MySQLError as exc:
@@ -129,6 +133,19 @@ class MySQLObserver(DatastoreObserver):
         with conn.cursor() as cur:
             cur.execute(query, (table,))
             return [row["COLUMN_NAME"] for row in cur.fetchall()]
+
+    def _unobservable(self, conn: pymysql.connections.Connection, table: str) -> UnobservableDatasetError:
+        """Why a named table without a primary key can't be observed: it is missing, a view, or unkeyed."""
+        query = """
+            SELECT TABLE_TYPE
+            FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = %s
+        """
+        with conn.cursor() as cur:
+            cur.execute(query, (table,))
+            row = cur.fetchone()
+        return unobservable_table(table, None if row is None else row["TABLE_TYPE"])
 
     def _fetch_records(self, conn: pymysql.connections.Connection, table: str) -> list[dict[str, Any]]:
         with conn.cursor() as cur:

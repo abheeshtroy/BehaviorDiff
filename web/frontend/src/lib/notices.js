@@ -55,6 +55,13 @@ export const NOTICE_TEXT = {
       "The database holds views, which are not observed: a change behind them shows only through " +
       "the tables they read from, if those are observed.",
   },
+  database_untouched: {
+    title: "No workflow changed the database",
+    text:
+      "Every observed dataset held the same records before and after the workflows, in both " +
+      "versions. That is expected if the workflows only read; if the app writes data, check that " +
+      "it uses the connection the engine gives it.",
+  },
   json_unparsed: {
     title: "Some JSON values were compared as text",
     text:

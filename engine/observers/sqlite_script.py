@@ -129,8 +129,8 @@ def _read(request: dict) -> dict:
         rows = {}
         for name in request.get("tables", []):
             if objects.get(name) != "table":
-                found = "a view" if name in objects else "no such table"
-                raise ScriptError("%r: %s in %s" % (name, found, request["path"]))
+                # A view or a missing name: the host refuses it, naming it.
+                continue
             cursor = copy.execute("SELECT * FROM %s" % _quote_identifier(name))
             names = [description[0] for description in cursor.description]
             rows[name] = {"columns": names, "rows": [[_tag(value) for value in row] for row in cursor]}

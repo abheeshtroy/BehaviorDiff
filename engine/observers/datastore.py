@@ -49,6 +49,36 @@ class DatastoreObserverError(Exception):
     """Raised when a dataset can't be snapshotted or diffed."""
 
 
+class UnobservableDatasetError(DatastoreObserverError):
+    """A dataset the manifest names can't be observed as it is: no key fields, not a dataset of records, or absent.
+
+    A problem with the manifest or the app's schema, not a bug in the engine:
+    the run fails with this message (the CLI's "Error: ..." line, exit code
+    2), which names the dataset and what to change.
+    """
+
+
+def unobservable_table(table: str, table_type: str | None) -> UnobservableDatasetError:
+    """The error for a SQL table named in observe_datasets that has no primary key.
+
+    table_type is what the catalog says the name is ("BASE TABLE", "VIEW",
+    ...), or None when there is no such table.
+    """
+    if table_type is None:
+        return UnobservableDatasetError(
+            f"table {table!r} does not exist in the database. Check the name in observe_datasets"
+        )
+    if table_type.upper() != "BASE TABLE":
+        return UnobservableDatasetError(
+            f"{table!r} is a {table_type.lower()}, not a table: it has no rows of its own to diff. "
+            "Remove it from observe_datasets"
+        )
+    return UnobservableDatasetError(
+        f"table {table!r} has no primary key, so its rows can't be told apart across snapshots. "
+        f"Add a primary key to {table!r}, or remove it from observe_datasets"
+    )
+
+
 class Snapshot(BaseModel):
     """Record state of observed datasets, plus the key fields used to match records across snapshots."""
 
@@ -98,7 +128,9 @@ class DBDiff(BaseModel):
     # these differences may not be real.
     matching_exhausted: bool = False
     # Set by compare_deltas: "<dataset> <inserted|deleted|modified>" -> (base,
-    # target) counts of records left unpaired on both sides of that group.
+    # target) counts of records left unpaired on both sides of that group, and
+    # "<dataset> <kind> <list>[*]" -> the elements left unpaired on both sides
+    # of an unordered list inside paired records (summed over the records).
     unpaired: dict[str, tuple[int, int]] = Field(default_factory=dict)
 
 
@@ -117,7 +149,8 @@ class DatastoreObserver(ABC):
         """Read all records from the given datasets, keyed by dataset name.
 
         Must raise DatastoreObserverError (or a subclass) if a dataset can't be
-        read or has no key fields, since record-by-record diffing depends on them.
+        read, and UnobservableDatasetError if it has no key fields, since
+        record-by-record diffing depends on them.
         """
 
     @abstractmethod
@@ -372,8 +405,17 @@ def match_deltas(
         source = rec.key if kind == "modified" else rec
         return {f: source.get(f) for f in kf}
 
+    # "<dataset> <kind> <list>" -> (base, target) elements left unpaired, summed
+    # over the record pairs whose unordered list ended with unpaired elements on
+    # both sides: an element reported added and another removed may be one.
+    lists_unpaired: dict[str, tuple[int, int]] = {}
     for b, t in m.pairs:
-        changed = changed_paths(b, t, i)
+        lost: dict[str, tuple[int, int]] = {}
+        changed = changed_paths(b, t, i, lost)
+        for path, (nb, nt) in lost.items():
+            group = f"{b.payload[0]} {b.payload[1]} {path}"
+            sb, st = lists_unpaired.get(group, (0, 0))
+            lists_unpaired[group] = (sb + nb, st + nt)
         if changed:
             ds, kind, rec_b = b.payload
             _, _, rec_t = t.payload
@@ -406,7 +448,7 @@ def match_deltas(
         dd.inserted.sort(key=lambda record: _key_sort_key(tuple(record.get(f) for f in kf)))
         dd.deleted.sort(key=lambda record: _key_sort_key(tuple(record.get(f) for f in kf)))
         dd.modified.sort(key=lambda change: _key_sort_key(tuple(change.key.get(f) for f in kf)))
-    return DBDiff(datasets=out, key_fields=key_fields), m
+    return DBDiff(datasets=out, key_fields=key_fields, unpaired=dict(sorted(lists_unpaired.items()))), m
 
 
 def compare_deltas(
@@ -450,7 +492,8 @@ def compare_deltas(
 
     A group whose matching ends with unpaired records on both sides is named
     in DBDiff.unpaired: its inserted and deleted records may be one record
-    seen twice.
+    seen twice. So is an unordered list inside paired records whose elements
+    end unpaired on both sides, as "<dataset> <kind> <list>[*]".
 
     Polarity reads from base to target:
       - a record only target inserted -> inserted; only base inserted -> deleted
@@ -475,7 +518,9 @@ def compare_deltas(
     diff, m = match_deltas(base_delta, target_delta, Identity(config, fixed), dataset_bags(datasets, unordered, declared),
                            dataset_noise(noise))
     diff.matching_exhausted = m.exhausted
-    diff.unpaired = {group.replace("\x00", " "): counts for group, counts in m.unpaired.items()}
+    diff.unpaired = dict(sorted(
+        ({group.replace("\x00", " "): counts for group, counts in m.unpaired.items()} | diff.unpaired).items()
+    ))
     return diff
 
 

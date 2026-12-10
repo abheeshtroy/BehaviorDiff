@@ -476,6 +476,30 @@ def test_system_prompt_carries_the_manifest_schema(sample_repo: Path):
     assert "numeric_tolerance" in system
 
 
+def test_system_prompt_states_the_engine_s_path_syntax_with_examples(sample_repo: Path):
+    stub = _StubClient(text=VALID_MANIFEST)
+    with _patch_client(stub):
+        generate_manifest(str(sample_repo))
+
+    system = stub.calls[0]["system"]
+    for example in ("'items[*].sku'", "'meta.tags'", "not '$.lines'", "not\n'meta->tags'".replace("\n", " ")):
+        assert example in system, example
+    assert "neither JSONPath nor SQL" in system
+
+
+def test_a_reply_using_jsonpath_for_a_list_path_is_logged_as_invalid(sample_repo: Path):
+    reply = VALID_MANIFEST + "\nnormalize:\n  unordered_lists:\n    - $.lines\n"
+    stub = _StubClient(text=reply)
+    with _patch_client(stub), capture_logs() as logs:
+        result = generate_manifest(str(sample_repo))
+
+    assert "$.lines" in result  # returned for the user to fix, as any invalid manifest is
+    (warning,) = _events(logs, "generated_manifest_invalid")
+    assert warning["stage"] == "schema"
+    assert "normalize.unordered_lists" in warning["error"]
+    assert 'use "lines"' in warning["error"]
+
+
 def test_scan_results_are_sent_as_the_user_message(sample_repo: Path):
     stub = _StubClient(text=VALID_MANIFEST)
     with _patch_client(stub):
@@ -921,3 +945,69 @@ def test_an_adapter_without_onboarding_signals_is_never_detected(tmp_path: Path)
         assert scan_repo(str(tmp_path)).database.candidates == []
     finally:
         unregister_adapter(adapter.name)
+
+
+# -- the seed reaches the model --------------------------------------------------------
+
+
+def _user_content(stub: _StubClient) -> str:
+    return stub.calls[0]["messages"][0]["content"]
+
+
+def test_the_seed_file_s_contents_reach_the_prompt(sample_repo: Path):
+    _write(sample_repo, "seed.sql", SEED_SQL + "INSERT INTO products (sku, name) VALUES ('SHOE-42', 'Runner');\n")
+    stub = _StubClient(text=VALID_MANIFEST)
+    with _patch_client(stub):
+        generate_manifest(str(sample_repo))
+
+    content = _user_content(stub)
+    assert "Seed file seed.sql" in content
+    assert "INSERT INTO products (sku, name) VALUES ('SHOE-42', 'Runner');" in content
+    assert "CREATE TABLE carts (id UUID PRIMARY KEY);" in content
+    assert "Use values that exist in it" in content
+    assert "Truncated" not in content
+    assert "use values that exist in it" in stub.calls[0]["system"]
+
+
+def test_a_long_seed_is_cut_at_200_lines_with_a_note(sample_repo: Path):
+    lines = [f"INSERT INTO products (sku) VALUES ('SKU-{n:04d}');" for n in range(1, 501)]
+    _write(sample_repo, "seed.sql", "\n".join(lines) + "\n")
+    stub = _StubClient(text=VALID_MANIFEST)
+    with _patch_client(stub):
+        generate_manifest(str(sample_repo))
+
+    content = _user_content(stub)
+    assert "'SKU-0200'" in content
+    assert "'SKU-0201'" not in content
+    assert "Truncated: only the first 200 lines or 16 KB" in content
+
+
+def test_a_seed_of_long_lines_is_cut_at_16_kb_on_a_line_boundary(sample_repo: Path):
+    # 100 lines of about 400 bytes: under the line cap, over the byte cap.
+    lines = [f"INSERT INTO notes (id, body) VALUES ({n}, '{'x' * 380}');" for n in range(1, 101)]
+    _write(sample_repo, "seed.sql", "\n".join(lines) + "\n")
+
+    context = scan_repo(str(sample_repo))
+
+    assert context.seed_truncated
+    excerpt = context.seed_excerpt
+    assert excerpt is not None
+    assert len(excerpt.encode()) <= 16 * 1024
+    assert excerpt.endswith("');\n")  # no partial line
+    kept = excerpt.splitlines()
+    assert kept == lines[: len(kept)]
+    assert 16 * 1024 - len(lines[0]) - 1 < len(excerpt.encode())
+
+
+def test_a_seed_under_both_caps_is_sent_whole(sample_repo: Path):
+    context = scan_repo(str(sample_repo))
+    assert context.seed_excerpt == SEED_SQL
+    assert not context.seed_truncated
+
+
+def test_no_seed_file_means_no_seed_in_the_prompt(sample_repo: Path):
+    (sample_repo / "seed.sql").unlink()
+    stub = _StubClient(text=VALID_MANIFEST)
+    with _patch_client(stub):
+        generate_manifest(str(sample_repo))
+    assert "Seed file" not in _user_content(stub)

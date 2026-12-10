@@ -47,7 +47,7 @@ from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
 from engine.identity import ValueKind, register_value_kind
-from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot
+from engine.observers.datastore import DatastoreObserver, DatastoreObserverError, Snapshot, UnobservableDatasetError
 
 log = structlog.get_logger(__name__)
 
@@ -158,7 +158,7 @@ class MongoObserver(DatastoreObserver):
                 for name in datasets:
                     kind = types.get(name, "collection")
                     if kind != "collection":
-                        raise MongoObserverError(
+                        raise UnobservableDatasetError(
                             f"{name!r} is a {kind}, not a collection: it has no documents of its own to diff; "
                             "remove it from observe_datasets"
                         )

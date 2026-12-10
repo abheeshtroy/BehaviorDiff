@@ -243,7 +243,8 @@ def unstable_paths(
     other doesn't shows "absent" beside its values' kinds, at every leaf path.
     flags["exhausted"] is set when a match gave up its bounded search;
     unpaired collects the groups ("<dataset> <kind>") whose records could not
-    all be paired between two runs.
+    all be paired between two runs, and the unordered lists inside paired
+    records ("<dataset> <kind> <list>[*]") whose elements could not.
 
     Records pair first without their noise candidates (the pairing
     pre-pass, observers/datastore.record_noise_candidates): paths whose
@@ -259,6 +260,7 @@ def unstable_paths(
         flags["exhausted"] = flags.get("exhausted", False) or m.exhausted
         if unpaired is not None:
             unpaired.update(group.replace("\x00", " ") for group in m.unpaired)
+            unpaired.update(diff.unpaired)  # unordered lists inside paired records
         for ds, dd in diff.datasets.items():
             kinds = result.setdefault(ds, {})
             for rc in dd.modified:
