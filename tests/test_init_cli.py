@@ -551,5 +551,41 @@ def test_init_over_the_budget_sends_body_files_first_and_names_the_rest(
                   "GET /api/products", "GET /api/orders/{order_id}"):
         assert f"- {route}\n" in section
     assert "- POST /api/carts\n" not in section
-    assert "Do not send a request body to any of these routes" in section
-    assert "GET routes and routes that take no body are fine" in section
+    assert "Do not include any of these routes in a workflow at all, because you cannot see what they accept." in section
+    assert "request body" not in section
+    assert "GET routes" not in section
+
+
+def test_init_sends_part_of_one_file_when_no_route_file_fits_whole(
+    tmp_path: Path, monkeypatch, with_api_key, capsys
+):
+    from ai.manifest_gen import MAX_ROUTE_SOURCE_BYTES, scan_repo
+
+    # 500 lines of about 220 bytes each: every file is over the budget even
+    # after the 500-line cut.
+    wide = "# " + "y" * 217 + "\n"
+    repo = _twelve_route_repo(tmp_path, {name: src + wide * 500 for name, src in _ROUTE_FILES.items()})
+
+    context = scan_repo(str(repo))
+    # The first body-taking file in scan order is sent, cut to the budget.
+    assert list(context.route_source_files) == ["app/cart_lines.py"]
+    assert context.route_source_cut == ["app/cart_lines.py"]
+    assert "app/cart_lines.py" not in context.route_source_omitted
+    assert len(context.route_source_omitted) == 11
+    source = context.route_source_files["app/cart_lines.py"]
+    assert len(source.encode()) <= MAX_ROUTE_SOURCE_BYTES
+    assert source.startswith(_ROUTE_FILES["cart_lines.py"])
+    assert source.splitlines()[-1].startswith("# ... truncated ")
+
+    stub = _StubClient(text=GENERATED)
+    with _patch_client(stub):
+        _run(monkeypatch, "--init", str(repo))
+
+    content = stub.calls[0]["messages"][0]["content"]
+    assert "### app/cart_lines.py" in content
+    assert "def add_line(body: LineRequest)" in content
+    section = content[content.index("## Routes whose handler source was left out"):]
+    assert "app/cart_lines.py" not in section
+    out = capsys.readouterr().out
+    assert "Source sent: 1 of 12 route files; left out: " in out
+    assert "Warning:     no route file fit the 96 KB source budget whole; app/cart_lines.py was cut to fit" in out

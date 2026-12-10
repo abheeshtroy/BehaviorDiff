@@ -113,8 +113,10 @@ It scans the repo, reads the route handlers, and writes a `behaviordiff.yaml` wi
 The model sees the source of every route-declaring file, each cut at 500 lines,
 up to 96 KB in all. When a repo has more than that, files with a POST, PUT or
 PATCH route are sent first. The scan summary says how many were sent
-(`Source sent: 9 of 12 route files; left out: ...`), and the model is told not
-to send a request body to a route whose source it did not see.
+(`Source sent: 9 of 12 route files; left out: ...`), and the model is told to
+leave every route whose source it did not see out of the workflows. If no file
+fits whole, the first one in that order is cut to fit, so some source is always
+sent, and the summary warns that it was partial.
 
 **What is detected, and by what.** The database is decided by code, not by the
 model. The scan looks for each supported database's driver in the dependency

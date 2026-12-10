@@ -12,7 +12,13 @@ import structlog
 
 from ai.classifier import ClassificationResult
 from ai.intent import ChangeIntent
-from ai.manifest_gen import ManifestGenerationError, generate_manifest, manifest_problem, scan_repo
+from ai.manifest_gen import (
+    MAX_ROUTE_SOURCE_BYTES,
+    ManifestGenerationError,
+    generate_manifest,
+    manifest_problem,
+    scan_repo,
+)
 from ai.workflow_gen import WorkflowProposal
 from engine.comparator import NOTICE_MESSAGES, NoiseSummary
 from engine.datastores.base import DatastoreDsnError
@@ -372,6 +378,11 @@ def _print_scan(context, repo_path: Path) -> None:
         if context.route_source_omitted:
             line += f"; left out: {', '.join(context.route_source_omitted)}"
         print(line)
+        for path in context.route_source_cut:
+            print(
+                f"    Warning:     no route file fit the {MAX_ROUTE_SOURCE_BYTES // 1024} KB source budget whole; "
+                f"{path} was cut to fit, so the model saw only part of it"
+            )
 
     decision = context.database
     if decision.type is not None:

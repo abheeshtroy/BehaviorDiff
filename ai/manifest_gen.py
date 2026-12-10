@@ -251,6 +251,10 @@ class RepoContext(BaseModel):
     # did not fit MAX_ROUTE_SOURCE_BYTES. The model is told not to invent a
     # request body for those routes.
     route_source_omitted: dict[str, list[str]] = Field(default_factory=dict)
+    # Files in route_source_files whose source was cut to fit
+    # MAX_ROUTE_SOURCE_BYTES, because no route file fit whole. Their source is
+    # partial, but they are not in route_source_omitted.
+    route_source_cut: list[str] = Field(default_factory=list)
 
 
 def _as_context_diff(text: str) -> str:
@@ -311,13 +315,32 @@ def _walk_source_files(repo: Path) -> list[Path]:
     return found
 
 
-def _truncate_source(text: str) -> str:
-    """Keep the first MAX_ROUTE_SOURCE_LINES lines, marking any that were dropped."""
+def _truncate_source(text: str, max_bytes: int | None = None) -> str:
+    """Keep the first MAX_ROUTE_SOURCE_LINES lines, marking any that were dropped.
+
+    With max_bytes, keep only as many of those lines as fit in max_bytes (UTF-8)
+    together with the marker.
+    """
     lines = text.splitlines()
-    if len(lines) <= MAX_ROUTE_SOURCE_LINES:
+    if len(lines) <= MAX_ROUTE_SOURCE_LINES and (
+        max_bytes is None or len(text.encode("utf-8")) <= max_bytes
+    ):
         return text
     kept = lines[:MAX_ROUTE_SOURCE_LINES]
-    dropped = len(lines) - MAX_ROUTE_SOURCE_LINES
+    if max_bytes is not None:
+        # The marker is longest when every line is dropped; reserving that much
+        # keeps the result within max_bytes whatever is kept.
+        room = max_bytes - len(f"\n# ... truncated {len(lines)} more line(s) ...".encode("utf-8"))
+        used = 0
+        fitting = 0
+        for line in kept:
+            size = len(line.encode("utf-8")) + (1 if fitting else 0)
+            if used + size > room:
+                break
+            used += size
+            fitting += 1
+        kept = kept[:fitting]
+    dropped = len(lines) - len(kept)
     kept.append(f"# ... truncated {dropped} more line(s) ...")
     return "\n".join(kept)
 
@@ -329,29 +352,42 @@ def _takes_body(route: str) -> bool:
 
 def _select_route_sources(
     candidates: list[tuple[str, str, list[str]]],
-) -> tuple[dict[str, str], dict[str, list[str]]]:
+) -> tuple[dict[str, str], dict[str, list[str]], list[str]]:
     """Fit route-file sources into MAX_ROUTE_SOURCE_BYTES.
 
-    `candidates` is (filepath, truncated source, routes) in scan order. Files
-    with a POST, PUT or PATCH route are considered first, then the rest, each
-    group in scan order; a file that doesn't fit the remaining budget is left
-    out and later, smaller ones may still fit. Returns the sent sources (in
-    scan order) and the left-out files with their routes (in scan order).
+    `candidates` is (filepath, full source, routes) in scan order; each source
+    is cut to MAX_ROUTE_SOURCE_LINES lines first. Files with a POST, PUT or
+    PATCH route are considered first, then the rest, each group in scan order;
+    a file that doesn't fit the remaining budget is left out and later, smaller
+    ones may still fit.
+
+    Some source is always sent when there is a candidate: if no file fits whole,
+    the first one in priority order is cut to fit the budget, so the model is
+    never left with every route's source withheld.
+
+    Returns the sent sources (in scan order), the left-out files with their
+    routes (in scan order), and the files that were sent cut to the budget.
     """
+    truncated = [_truncate_source(source) for _, source, _ in candidates]
     by_priority = sorted(
         range(len(candidates)),
         key=lambda i: (not any(_takes_body(r) for r in candidates[i][2]), i),
     )
     remaining = MAX_ROUTE_SOURCE_BYTES
-    chosen: set[int] = set()
+    chosen: dict[int, str] = {}
     for i in by_priority:
-        size = len(candidates[i][1].encode("utf-8"))
+        size = len(truncated[i].encode("utf-8"))
         if size <= remaining:
-            chosen.add(i)
+            chosen[i] = truncated[i]
             remaining -= size
-    sent = {path: source for i, (path, source, _) in enumerate(candidates) if i in chosen}
+    cut: list[str] = []
+    if not chosen and by_priority:
+        first = by_priority[0]
+        chosen[first] = _truncate_source(candidates[first][1], MAX_ROUTE_SOURCE_BYTES)
+        cut.append(candidates[first][0])
+    sent = {path: chosen[i] for i, (path, _, _) in enumerate(candidates) if i in chosen}
     omitted = {path: routes for i, (path, _, routes) in enumerate(candidates) if i not in chosen}
-    return sent, omitted
+    return sent, omitted, cut
 
 
 def _seed_excerpt(path: Path) -> tuple[str, bool] | None:
@@ -827,7 +863,7 @@ def scan_repo(repo_path: str) -> RepoContext:
             # Claude the real request schemas, not just paths; which of them
             # fit the byte budget is decided once the walk is done.
             if file_routes:
-                route_candidates.append((relative, _truncate_source(text), file_routes))
+                route_candidates.append((relative, text, file_routes))
 
         if test_code:
             continue
@@ -846,7 +882,7 @@ def scan_repo(repo_path: str) -> RepoContext:
     dataset_texts = [files.texts[p] for p in files.paths if p in files.sources or p in seed_files]
 
     routes = _dedupe(routes)
-    route_source_files, route_source_omitted = _select_route_sources(route_candidates)
+    route_source_files, route_source_omitted, route_source_cut = _select_route_sources(route_candidates)
     start_command = _extract_start_command(dockerfile) if dockerfile else None
     seed = None
     if decision.seed is not None and (repo / decision.seed).is_file():
@@ -863,6 +899,7 @@ def scan_repo(repo_path: str) -> RepoContext:
         healthcheck_candidates=_healthcheck_candidates(routes),
         route_source_files=route_source_files,
         route_source_omitted=route_source_omitted,
+        route_source_cut=route_source_cut,
         seed_excerpt=seed[0] if seed else None,
         seed_truncated=seed[1] if seed else False,
     )
@@ -879,6 +916,7 @@ def scan_repo(repo_path: str) -> RepoContext:
         app_port=context.app_port,
         route_source_files=len(context.route_source_files),
         route_source_omitted=list(context.route_source_omitted),
+        route_source_cut=context.route_source_cut,
         seed_excerpt=context.seed_excerpt is not None,
         seed_truncated=context.seed_truncated,
     )
@@ -1046,10 +1084,10 @@ def _user_message(
                 "## Routes whose handler source was left out\n\n"
                 "The source of these files did not fit in this message: "
                 + ", ".join(context.route_source_omitted)
-                + ". You cannot see what these routes accept:\n"
+                + ". They declare these routes:\n"
                 + "\n".join(f"- {r}" for r in unseen)
-                + "\n\nDo not send a request body to any of these routes, and do not "
-                "invent one. GET routes and routes that take no body are fine to call."
+                + "\n\nDo not include any of these routes in a workflow at all, because "
+                "you cannot see what they accept."
             )
 
     return "\n\n".join(parts)
